@@ -150,3 +150,33 @@ COMPOSE_PROJECT_NAME=rumi-prueba docker compose down -v
 
 `INVITATION_BASE_URL` (por defecto `http://localhost:4200/invitacion`) es la página del frontend que abre los
 enlaces `#token=`.
+
+### Sismos recientes del IGP
+
+En este compose, seismic lee el servicio ArcGIS público del IGP cada 60 s (`IGP_PROVIDER=arcgis`) y guarda
+cada reporte una sola vez (por su código del IGP). Los dashboards leen `GET /api/v1/seismic-events/recent`
+(administrador y residente) desde la base de seismic; si el IGP se cae, siguen viendo lo último guardado con
+`stale: true` y la hora de la última sincronización. Sin internet, `IGP_PROVIDER=fake` usa una respuesta real
+guardada. Detalles y límites: README de `rumi-seismic-service`, sección "Integración con el IGP (ArcGIS)".
+
+| Variable | Por defecto | Para qué |
+|---|---|---|
+| `IGP_PROVIDER` | `arcgis` | `arcgis` (IGP real) o `fake` (respuesta guardada) |
+| `IGP_POLL_INTERVAL` | `60s` | Cada cuánto se lee el IGP |
+| `IGP_STALE_AFTER` | `3m` | Desde cuándo `/recent` marca `stale: true` sin sincronizar |
+| `IGP_FAKE_FAIL` | `false` | Con `fake`, simula un IGP caído |
+| `CORRELATION_MIN_MAGNITUDE` | `4.5` | Magnitud mínima para correlacionar un sismo con las lecturas de los edificios |
+
+`scripts/e2e-seismic-recent.sh` comprueba los sismos recientes a través del gateway: lectura para
+administrador y residente, orden, `limit`, que el residente no lee el historial de `/seismic-events` y que
+una nueva sincronización no duplica eventos. Con `IGP_PROVIDER=fake` verifica además los eventos exactos de la
+respuesta guardada. Con `DEGRADE_CHECK=1` recrea seismic con `IGP_FAKE_FAIL=true` y luego lo restaura, así
+que úsalo **solo en un proyecto de prueba** y con las variables exportadas:
+
+```bash
+cd rumi-backend/deploy
+export COMPOSE_PROJECT_NAME=rumi-t8 IGP_PROVIDER=fake IGP_POLL_INTERVAL=5s IGP_STALE_AFTER=15s
+docker compose up --build -d
+DEGRADE_CHECK=1 bash scripts/e2e-seismic-recent.sh
+docker compose down -v
+```
