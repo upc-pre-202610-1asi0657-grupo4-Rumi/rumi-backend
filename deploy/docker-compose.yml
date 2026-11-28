@@ -131,6 +131,9 @@ services:
       RABBITMQ_USERNAME: rumi
       RABBITMQ_PASSWORD: rumi
       MESSAGING_ENABLED: "true"
+      # How long a resident invitation lasts and the frontend page that opens its #token= link.
+      INVITATION_TTL: ${INVITATION_TTL:-P7D}
+      INVITATION_BASE_URL: ${INVITATION_BASE_URL:-http://localhost:4200/invitacion}
     depends_on:
       postgres:
         condition: service_healthy
