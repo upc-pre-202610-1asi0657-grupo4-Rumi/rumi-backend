@@ -91,6 +91,19 @@ services:
     networks:
       - rumi-net
 
+  # Catches every email of the local stack (nothing reaches real mailboxes). UI and API only on this machine:
+  # http://127.0.0.1:8025. SMTP on 127.0.0.1:1025 for services run outside Docker. Messages are not persisted.
+  mailpit:
+    image: axllent/mailpit:v1.33.1
+    ports: ["127.0.0.1:8025:8025", "127.0.0.1:1025:1025"]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - rumi-net
+
   rumi-api-gateway:
     build: { context: ../../rumi-api-gateway, args: { PORT: 8080 } }
     # The only port published to the network: every request goes through the gateway.
@@ -207,10 +220,21 @@ services:
       RABBITMQ_PORT: 5672
       RABBITMQ_USERNAME: rumi
       RABBITMQ_PASSWORD: rumi
+      # Password reset emails: smtp goes to Mailpit; ses uses Amazon SES with the default AWS credential chain
+      # (on EC2, the role of the instance). No credentials in this file.
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+      EMAIL_FROM: ${EMAIL_FROM:-Rumi <no-reply@rumi.local>}
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      SES_CONFIGURATION_SET: ${SES_CONFIGURATION_SET:-}
+      PASSWORD_RESET_BASE_URL: ${PASSWORD_RESET_BASE_URL:-http://localhost:4200/reset-password}
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
+        condition: service_healthy
+      mailpit:
         condition: service_healthy
     networks:
       - rumi-net
