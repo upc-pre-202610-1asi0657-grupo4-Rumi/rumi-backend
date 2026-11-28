@@ -26,6 +26,7 @@ microservicios no publican puertos: el gateway los alcanza por la red interna `r
 | iam / notification / safety / billing / maintenance | no se publica | 8084 a 8088 |
 | PostgreSQL / TimescaleDB | `127.0.0.1:5432` / `127.0.0.1:5433` | 5432 |
 | RabbitMQ AMQP / management | `127.0.0.1:5672` / `127.0.0.1:15672` | 5672 / 15672 |
+| Mailpit UI y API / SMTP | `127.0.0.1:8025` / `127.0.0.1:1025` | 8025 / 1025 |
 
 Las credenciales locales para las bases de datos y RabbitMQ son `rumi` / `rumi`.
 RabbitMQ Management queda disponible en `http://localhost:15672`. Los tests de
@@ -180,3 +181,37 @@ docker compose up --build -d
 DEGRADE_CHECK=1 bash scripts/e2e-seismic-recent.sh
 docker compose down -v
 ```
+
+## Correo en local (Mailpit)
+
+Mailpit atrapa todos los correos del stack: nada llega a buzones reales. Ábrelo en <http://127.0.0.1:8025>
+(solo en esta máquina). Los mensajes no se guardan en un volumen: se pierden al recrear el contenedor.
+
+Hoy IAM envía el correo de restablecer contraseña (US03) por SMTP a Mailpit (`EMAIL_PROVIDER=smtp`, el valor
+por defecto de este compose). Para usar Amazon SES, `EMAIL_PROVIDER=ses` y `EMAIL_FROM` con una identidad
+verificada; las credenciales no van en `.env`: vienen de la cadena por defecto de AWS (en la EC2, el rol de la
+instancia, con el límite de saltos de IMDSv2 en 2 para que el contenedor lo alcance). Detalles, sandbox de SES y
+límites: README de `rumi-iam-service`, sección "Integración con Amazon SES".
+
+| Variable | Por defecto | Para qué |
+|---|---|---|
+| `EMAIL_PROVIDER` | `smtp` | `smtp` (Mailpit) o `ses` |
+| `EMAIL_FROM` | `Rumi <no-reply@rumi.local>` | Remitente; con SES, una identidad verificada |
+| `AWS_REGION` | `us-east-1` | Región de SES |
+| `SES_CONFIGURATION_SET` | vacío | Configuration set opcional para rebotes y quejas |
+| `PASSWORD_RESET_BASE_URL` | `http://localhost:4200/reset-password` | Página del frontend que abre el enlace `#token=` |
+
+`scripts/e2e-password-reset-email.sh` recorre el restablecimiento a través del gateway y de la API de Mailpit:
+pide el enlace, lee el correo (asunto, versión HTML y texto en español, enlace con `#token=`), cambia la
+contraseña, inicia sesión con la nueva, comprueba que el enlace sirve una sola vez, que `email_deliveries` no
+guarda la dirección, que ni el token ni la dirección aparecen en el log de IAM, que un correo desconocido recibe
+el mismo `202` sin correo y que un usuario recibe como máximo 3 correos por hora.
+
+```bash
+cd rumi-backend/deploy
+COMPOSE_PROJECT_NAME=rumi-prueba docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-prueba bash scripts/e2e-password-reset-email.sh
+COMPOSE_PROJECT_NAME=rumi-prueba docker compose down -v
+```
+
+Cada ejecución usa un correo nuevo. El límite de 3 por hora es por usuario, así que el script puede repetirse.
