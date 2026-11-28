@@ -124,3 +124,29 @@ RESET=1 bash deploy/scripts/e2e-building-access.sh    # antes hace docker compos
 - Termina con código 0 si todos los chequeos pasan; si no, el código es el número de fallos.
 - `SERVICES` cambia la lista de servicios que espera (por defecto, los nueve).
 - Para otro proyecto de Compose, exporta `COMPOSE_PROJECT_NAME` antes de ejecutarlo.
+
+### Invitaciones de residentes
+
+`scripts/e2e-resident-invitation.sh` recorre el flujo de invitación (US06): el administrador invita a un
+`OWNER`, el residente se registra (`resident-sign-up`) y acepta, el evento `ResidentJoinedBuilding` pasa por
+el outbox, IAM vincula al residente, este reemite su token y lee las alertas del edificio. También comprueba
+que aceptar dos veces publica un solo evento, que otro residente recibe `409`, que un administrador no puede
+aceptar ni invitar en un edificio ajeno y que un residente no puede listar las invitaciones.
+
+```bash
+cd rumi-backend
+bash deploy/scripts/e2e-resident-invitation.sh
+```
+
+Para comprobar también el vencimiento (`410`), levanta un proyecto **de prueba** con una invitación corta
+y pasa la espera al script (el valor por defecto de `INVITATION_TTL` es `P7D`):
+
+```bash
+cd rumi-backend/deploy
+COMPOSE_PROJECT_NAME=rumi-prueba INVITATION_TTL=PT10S docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-prueba EXPIRY_WAIT_SECONDS=12 bash scripts/e2e-resident-invitation.sh
+COMPOSE_PROJECT_NAME=rumi-prueba docker compose down -v
+```
+
+`INVITATION_BASE_URL` (por defecto `http://localhost:4200/invitacion`) es la página del frontend que abre los
+enlaces `#token=`.
