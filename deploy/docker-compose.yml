@@ -177,7 +177,14 @@ services:
       RABBITMQ_USERNAME: rumi
       RABBITMQ_PASSWORD: rumi
       MESSAGING_ENABLED: "true"
-      IGP_LATEST_EVENT_URL: ${IGP_LATEST_EVENT_URL:-http://localhost:8099/igp/latest-event}
+      # Earthquakes reported by the IGP (T8): arcgis reads the public ArcGIS service of the IGP every
+      # IGP_POLL_INTERVAL; fake reads a saved real answer (no internet). The app and its tests default to fake.
+      IGP_PROVIDER: ${IGP_PROVIDER:-arcgis}
+      IGP_POLL_INTERVAL: ${IGP_POLL_INTERVAL:-60s}
+      IGP_STALE_AFTER: ${IGP_STALE_AFTER:-3m}
+      IGP_FAKE_FAIL: ${IGP_FAKE_FAIL:-false}
+      # Smallest IGP magnitude that is correlated with the buildings' readings; lower it for a demo.
+      CORRELATION_MIN_MAGNITUDE: ${CORRELATION_MIN_MAGNITUDE:-4.5}
       RISK_STRATEGY: ${RISK_STRATEGY:-rule-based}
     depends_on:
       postgres:
