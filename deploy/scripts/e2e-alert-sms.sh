@@ -199,9 +199,11 @@ check "no SMS dispatch for resident 1" 0 \
 step "7. The numbers never reach the logs"
 IAM_LOG="$(docker compose logs rumi-iam-service 2>/dev/null)"
 NOTIFICATION_LOG="$(docker compose logs rumi-notification-service 2>/dev/null)"
-for phone in "$FIRST_PHONE" "$SECOND_PHONE"; do
-  check "IAM log without the number ...${phone: -3}" no "$(printf '%s' "$IAM_LOG" | grep -qF -- "$phone" && echo yes || echo no)"
-  check "Notification log without the number ...${phone: -3}" no \
+for resident in 1 2; do
+  phone="$([ "$resident" = 1 ] && echo "$FIRST_PHONE" || echo "$SECOND_PHONE")"
+  check "IAM log without the number of resident $resident" no \
+        "$(printf '%s' "$IAM_LOG" | grep -qF -- "$phone" && echo yes || echo no)"
+  check "Notification log without the number of resident $resident" no \
         "$(printf '%s' "$NOTIFICATION_LOG" | grep -qF -- "$phone" && echo yes || echo no)"
 done
 
