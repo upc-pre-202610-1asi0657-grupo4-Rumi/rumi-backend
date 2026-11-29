@@ -343,3 +343,42 @@ Para comprobar las credenciales reales sin entregar nada (FCM con `validate_only
 `alert_dispatches`, así que Notification no arranca con la imagen nueva. Aplica el SQL "Also for T7" de la sección
 "Databases created before this change" del README de `rumi-notification-service` y después el `INSERT` de IAM
 (ahora también lleva los dispositivos ya registrados). Sin datos que conservar, `docker compose down -v`.
+
+## Alertas por SMS (AWS End User Messaging SMS)
+
+Cada alerta nueva `CRITICAL` se envía además por **SMS** a cada miembro del edificio que dio su celular **con
+consentimiento explícito** (`PUT /api/v1/users/me/alert-phone`, README de `rumi-iam-service`, "Alert phone"). IAM
+publica el número en `AlertContactChanged` solo mientras el consentimiento sigue vigente; al retirarlo
+(`DELETE /api/v1/users/me/alert-phone`) se borra en IAM y en Notification. El texto cabe en un segmento GSM-7 de 160
+caracteres sin tildes, y un despachador propio lo envía con la misma expiración de 1 h que el push y el correo.
+
+**Sin configurar nada, Notification usa el Fake**: no sale ningún SMS y el log dice `Fake SMS … to +51******XXX`.
+El adaptador `aws` (API `pinpoint-sms-voice-v2`, no SNS) existe y está probado contra un stub, pero **no se puede
+usar con el plan gratuito de AWS** y nunca envió un SMS real: detalles, sandbox, permiso IAM mínimo y limitaciones en
+el README de `rumi-notification-service`, "Integración con AWS End User Messaging SMS".
+
+| Variable | Por defecto | Para qué |
+|---|---|---|
+| `SMS_PROVIDER` | `fake` | `fake` o `aws`. Las credenciales de `aws` salen de la cadena por defecto de AWS, nunca de este archivo |
+| `SMS_MAX_PRICE` | vacío | Precio máximo por SMS en USD (opcional) |
+| `ALERT_SMS_MIN_SEVERITY` | `CRITICAL` | Severidad mínima que va por SMS |
+| `ALERT_SMS_MAX_PER_ALERT` | `50` | Tope de SMS por alerta; el resto de miembros queda `SKIPPED` (`SMS_ALERT_CAP`) |
+| `ALERT_SMS_MAX_PER_HOUR` | `200` | Tope de SMS por hora entre todas las alertas; pasado el tope quedan `SKIPPED` (`SMS_HOURLY_CAP`) con un WARN |
+
+`scripts/e2e-alert-sms.sh` lo recorre con el Fake y un tope de 1 SMS por alerta: sin consentimiento o con un número
+que no es un celular peruano responde `400`; con consentimiento la respuesta y el `GET` muestran el número enmascarado
+y el número llega a Notification; una alerta `CRITICAL` deja un SMS `SENT` (con el id del Fake) y otro `SKIPPED` por
+el tope, y los correos siguen llegando a todos; una alerta `HIGH` no envía SMS; al retirar el consentimiento el número
+se borra en IAM y en Notification y la siguiente alerta solo envía SMS al otro residente; y ningún número aparece en
+los logs. **Levántalo con el Fake y el tope de 1**, diga lo que diga tu `.env`:
+
+```bash
+cd rumi-backend/deploy
+SMS_PROVIDER=fake ALERT_SMS_MAX_PER_ALERT=1 COMPOSE_PROJECT_NAME=rumi-prueba docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-prueba bash scripts/e2e-alert-sms.sh
+SMS_PROVIDER=fake ALERT_SMS_MAX_PER_ALERT=1 COMPOSE_PROJECT_NAME=rumi-prueba docker compose down -v
+```
+
+**Volúmenes creados antes de este cambio:** `iamdb` no tiene `user_alert_phones` y `notificationsdb` no tiene
+`alert_recipients.phone` ni el canal `SMS`, así que IAM y Notification no arrancan con las imágenes nuevas. Aplica el
+SQL de "Databases created before this change" de ambos README, o `docker compose down -v` si no necesitas los datos.
