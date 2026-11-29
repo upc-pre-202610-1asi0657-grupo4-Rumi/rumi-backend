@@ -296,6 +296,16 @@ services:
       BILLING_DB_URL: jdbc:postgresql://postgres:5432/billingdb
       BILLING_DB_USERNAME: rumi
       BILLING_DB_PASSWORD: rumi
+      # Payments with Mercado Pago Checkout Pro: Billing never receives card data. fake (the default) charges nothing
+      # and sends the buyer straight back as approved; mercadopago needs MERCADOPAGO_ACCESS_TOKEN in .env (test
+      # credentials for the demo). The token is never written in this file.
+      PAYMENTS_PROVIDER: ${PAYMENTS_PROVIDER:-fake}
+      MERCADOPAGO_ACCESS_TOKEN: ${MERCADOPAGO_ACCESS_TOKEN:-}
+      MERCADOPAGO_CHECKOUT_URL: ${MERCADOPAGO_CHECKOUT_URL:-sandbox}
+      # Empty: Billing turns auto_return off unless FRONTEND_BASE_URL is a public HTTPS URL (Mercado Pago rejects
+      # localhost back URLs with auto_return). true or false forces it.
+      MERCADOPAGO_AUTO_RETURN: ${MERCADOPAGO_AUTO_RETURN:-}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:4200}
     depends_on:
       postgres:
         condition: service_healthy

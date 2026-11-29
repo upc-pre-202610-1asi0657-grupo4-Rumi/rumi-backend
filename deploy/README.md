@@ -182,6 +182,44 @@ DEGRADE_CHECK=1 bash scripts/e2e-seismic-recent.sh
 docker compose down -v
 ```
 
+## Pagos con Mercado Pago Checkout Pro
+
+Billing cobra la suscripción con la página alojada de Mercado Pago: **el backend nunca recibe datos de tarjeta**. El
+administrador elige un plan, Billing crea la preferencia con el precio del plan de la base de datos (PEN), el
+frontend redirige a Mercado Pago, Mercado Pago devuelve el navegador a
+`${FRONTEND_BASE_URL}/building/<id>/billing/result?payment_id=...` y Billing consulta ese pago en la API de Mercado Pago
+antes de activar la suscripción (una sola vez por pago). Detalles, tarjetas de prueba y límites: README de
+`rumi-billing-service`, sección "Integración con Mercado Pago".
+
+| Variable | Por defecto | Para qué |
+|---|---|---|
+| `PAYMENTS_PROVIDER` | `fake` | `fake` (no cobra nada y vuelve como aprobado) o `mercadopago` |
+| `MERCADOPAGO_ACCESS_TOKEN` | vacío | Access token del vendedor (credenciales de **prueba** para la demo); obligatorio con `mercadopago`. Solo en `.env` |
+| `MERCADOPAGO_CHECKOUT_URL` | `sandbox` | `sandbox` (`sandbox_init_point`) o `production` (`init_point`) |
+| `MERCADOPAGO_AUTO_RETURN` | vacío | `true`/`false` manda. Vacío: Billing lo desactiva si `FRONTEND_BASE_URL` no es HTTPS público (Mercado Pago responde `400 invalid_auto_return` con `localhost`); el comprador vuelve con el botón "Volver al sitio" |
+| `FRONTEND_BASE_URL` | `http://localhost:4200` | Base de la URL de vuelta |
+
+`MERCADOPAGO_PUBLIC_KEY` no la usa el backend (Checkout Pro por redirección no la necesita); solo serviría en el
+frontend con Bricks.
+
+`scripts/e2e-billing-checkout.sh` recorre el pago con el Fake: un administrador registra un edificio y reemite su
+token; otro administrador no puede elegir plan para ese edificio (403); elige MONTHLY, crea el checkout (199.00 PEN,
+vuelta a `/building/<id>/billing/result`), un segundo pedido reutiliza el mismo checkout, un pago pendiente responde
+`202` sin guardar nada, el aprobado activa la suscripción y el mismo `payment_id` otra vez no renueva dos veces; el
+otro administrador no puede pagar ni confirmar (404), `POST /api/v1/payments` ya no existe y ninguna columna de
+`billingdb` puede guardar datos de tarjeta. **Levántalo con el Fake**, diga lo que diga tu `.env`:
+
+```bash
+cd rumi-backend/deploy
+PAYMENTS_PROVIDER=fake COMPOSE_PROJECT_NAME=rumi-prueba docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-prueba bash scripts/e2e-billing-checkout.sh
+PAYMENTS_PROVIDER=fake COMPOSE_PROJECT_NAME=rumi-prueba docker compose down -v
+```
+
+**Volúmenes creados antes de este cambio:** `billingdb` tiene las columnas de tarjeta y no tiene `checkouts`, así que
+Billing no arranca con la imagen nueva. Aplica el SQL de "Databases created before this change" del README de
+`rumi-billing-service` antes de `up --build`, o `docker compose down -v` si no necesitas los datos.
+
 ## Correo en local (Mailpit)
 
 Mailpit atrapa todos los correos del stack: nada llega a buzones reales. Ábrelo en <http://127.0.0.1:8025>
