@@ -252,10 +252,24 @@ services:
       RABBITMQ_USERNAME: rumi
       RABBITMQ_PASSWORD: rumi
       MESSAGING_ENABLED: "true"
+      # HIGH and CRITICAL alerts are emailed to the members of the building: smtp goes to Mailpit; ses uses Amazon
+      # SES with the default AWS credential chain (on EC2, the role of the instance). No credentials in this file.
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+      EMAIL_FROM: ${EMAIL_FROM:-Rumi <no-reply@rumi.local>}
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      SES_CONFIGURATION_SET: ${SES_CONFIGURATION_SET:-}
+      ALERT_APP_URL: ${ALERT_APP_URL:-http://localhost:4200/alerts}
+      ALERT_EMAIL_MIN_SEVERITY: ${ALERT_EMAIL_MIN_SEVERITY:-HIGH}
+      ALERT_DISPATCH_INTERVAL: ${ALERT_DISPATCH_INTERVAL:-PT1S}
+      ALERT_DISPATCH_BATCH_SIZE: ${ALERT_DISPATCH_BATCH_SIZE:-20}
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
+        condition: service_healthy
+      mailpit:
         condition: service_healthy
     networks:
       - rumi-net

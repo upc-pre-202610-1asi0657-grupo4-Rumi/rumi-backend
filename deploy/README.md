@@ -187,11 +187,17 @@ docker compose down -v
 Mailpit atrapa todos los correos del stack: nada llega a buzones reales. Ábrelo en <http://127.0.0.1:8025>
 (solo en esta máquina). Los mensajes no se guardan en un volumen: se pierden al recrear el contenedor.
 
-Hoy IAM envía el correo de restablecer contraseña (US03) por SMTP a Mailpit (`EMAIL_PROVIDER=smtp`, el valor
-por defecto de este compose). Para usar Amazon SES, `EMAIL_PROVIDER=ses` y `EMAIL_FROM` con una identidad
-verificada; las credenciales no van en `.env`: vienen de la cadena por defecto de AWS (en la EC2, el rol de la
-instancia, con el límite de saltos de IMDSv2 en 2 para que el contenedor lo alcance). Detalles, sandbox de SES y
-límites: README de `rumi-iam-service`, sección "Integración con Amazon SES".
+Hoy envían correo por SMTP a Mailpit (`EMAIL_PROVIDER=smtp`, el valor por defecto de este compose):
+
+- IAM: el correo de restablecer contraseña (US03).
+- Notification: las alertas `HIGH` y `CRITICAL`, a los residentes y al administrador del edificio (ver "Correos de
+  alerta").
+
+Para usar Amazon SES, `EMAIL_PROVIDER=ses` y `EMAIL_FROM` con una identidad verificada (las mismas variables valen
+para los dos servicios); las credenciales no van en `.env`: vienen de la cadena por defecto de AWS (en la EC2, el
+rol de la instancia, con el límite de saltos de IMDSv2 en 2 para que el contenedor lo alcance). Detalles, sandbox
+de SES y límites: sección "Integración con Amazon SES" del README de `rumi-iam-service` y de
+`rumi-notification-service`.
 
 | Variable | Por defecto | Para qué |
 |---|---|---|
@@ -200,6 +206,9 @@ límites: README de `rumi-iam-service`, sección "Integración con Amazon SES".
 | `AWS_REGION` | `us-east-1` | Región de SES |
 | `SES_CONFIGURATION_SET` | vacío | Configuration set opcional para rebotes y quejas |
 | `PASSWORD_RESET_BASE_URL` | `http://localhost:4200/reset-password` | Página del frontend que abre el enlace `#token=` |
+| `ALERT_APP_URL` | `http://localhost:4200/alerts` | Página del frontend que muestra una alerta (enlace del correo) |
+| `ALERT_EMAIL_MIN_SEVERITY` | `HIGH` | Severidad mínima que se envía por correo |
+| `ALERT_DISPATCH_BATCH_SIZE` / `ALERT_DISPATCH_INTERVAL` | `20` / `PT1S` | Ritmo de envío de los correos de alerta |
 
 `scripts/e2e-password-reset-email.sh` recorre el restablecimiento a través del gateway y de la API de Mailpit:
 pide el enlace, lee el correo (asunto, versión HTML y texto en español, enlace con `#token=`), cambia la
@@ -215,3 +224,37 @@ COMPOSE_PROJECT_NAME=rumi-prueba docker compose down -v
 ```
 
 Cada ejecución usa un correo nuevo. El límite de 3 por hora es por usuario, así que el script puede repetirse.
+
+### Correos de alerta
+
+Cuando un usuario se une a un edificio, IAM publica su contacto (`AlertContactChanged`, por su outbox) y
+Notification lo guarda en `alert_recipients`. Cada alerta nueva `HIGH` o `CRITICAL` se envía una vez a cada
+miembro del edificio. El correo es el canal de respaldo; el canal rápido para el QA-01 será el push (T7).
+
+`scripts/e2e-alert-email.sh` lo recorre de punta a punta: un administrador registra un edificio y un residente se
+une con una invitación; otro administrador tiene otro edificio. Publica un evento de riesgo `CRITICAL` en RabbitMQ
+(con la API de administración, como lo haría Seismic Correlation) y comprueba que llega exactamente un correo a
+cada miembro del edificio y ninguno al otro administrador; el asunto, el aviso del SASPe, la finalidad del correo
+(Ley 29733) y el enlace a la alerta; que `alert_dispatches` queda en `SENT` y no tiene columna de dirección; que la
+consulta del QA-01 funciona; que el mismo evento repetido y una alerta `MEDIUM` no envían correo; que ni IAM ni
+Notification escriben las direcciones en el log, y que la cola de mensajes muertos los guarda como máximo 7 días.
+
+```bash
+cd rumi-backend/deploy
+COMPOSE_PROJECT_NAME=rumi-prueba docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-prueba bash scripts/e2e-alert-email.sh
+COMPOSE_PROJECT_NAME=rumi-prueba docker compose down -v
+```
+
+**Volúmenes creados antes de este cambio:** `iamdb` no tiene `outbox_events` y `notificationsdb` no tiene
+`alert_recipients`, `alert_contact_versions` ni `alert_dispatches`, así que IAM y Notification no arrancan con las
+imágenes nuevas (Hibernate valida el esquema). Para conservar los datos, aplica el SQL de la sección "Databases
+created before this change" del README de cada servicio antes de `up --build`, y después el `INSERT` de IAM que
+publica el contacto de los usuarios que ya tenían edificio. Por ejemplo, con cada bloque guardado en un archivo:
+
+```bash
+docker compose exec -T postgres psql -U rumi -d iamdb < migracion-iam.sql
+docker compose exec -T postgres psql -U rumi -d notificationsdb < migracion-notification.sql
+```
+
+Si no necesitas los datos, `docker compose down -v` recrea todo desde los `docs/schema.sql`.
