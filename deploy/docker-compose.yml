@@ -264,6 +264,22 @@ services:
       ALERT_EMAIL_MIN_SEVERITY: ${ALERT_EMAIL_MIN_SEVERITY:-HIGH}
       ALERT_DISPATCH_INTERVAL: ${ALERT_DISPATCH_INTERVAL:-PT1S}
       ALERT_DISPATCH_BATCH_SIZE: ${ALERT_DISPATCH_BATCH_SIZE:-20}
+      # HIGH and CRITICAL alerts are pushed to every device (Firebase Cloud Messaging HTTP v1). With
+      # FIREBASE_CREDENTIALS_PATH in .env (the service account file on the host, outside any repository) the file is
+      # mounted read only and Notification uses FCM; without it PUSH_PROVIDER is empty and Notification uses the fake.
+      # Only the path inside the container reaches the service.
+      PUSH_PROVIDER: ${FIREBASE_CREDENTIALS_PATH:+fcm}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      FIREBASE_CREDENTIALS_PATH: /run/secrets/firebase-service-account.json
+      ALERT_PUSH_MIN_SEVERITY: ${ALERT_PUSH_MIN_SEVERITY:-HIGH}
+    volumes:
+      # Without FIREBASE_CREDENTIALS_PATH an empty placeholder is mounted (never read: the provider is the fake).
+      - type: bind
+        source: ${FIREBASE_CREDENTIALS_PATH:-./firebase/not-configured.json}
+        target: /run/secrets/firebase-service-account.json
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       postgres:
         condition: service_healthy

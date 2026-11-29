@@ -267,7 +267,8 @@ Cada ejecución usa un correo nuevo. El límite de 3 por hora es por usuario, as
 
 Cuando un usuario se une a un edificio, IAM publica su contacto (`AlertContactChanged`, por su outbox) y
 Notification lo guarda en `alert_recipients`. Cada alerta nueva `HIGH` o `CRITICAL` se envía una vez a cada
-miembro del edificio. El correo es el canal de respaldo; el canal rápido para el QA-01 será el push (T7).
+miembro del edificio. El correo es el canal de respaldo; el canal rápido para el QA-01 es el push (ver "Alertas
+push (Firebase Cloud Messaging)").
 
 `scripts/e2e-alert-email.sh` lo recorre de punta a punta: un administrador registra un edificio y un residente se
 une con una invitación; otro administrador tiene otro edificio. Publica un evento de riesgo `CRITICAL` en RabbitMQ
@@ -296,3 +297,49 @@ docker compose exec -T postgres psql -U rumi -d notificationsdb < migracion-noti
 ```
 
 Si no necesitas los datos, `docker compose down -v` recrea todo desde los `docs/schema.sql`.
+
+## Alertas push (Firebase Cloud Messaging)
+
+Cada alerta nueva `HIGH` o `CRITICAL` se envía por push a **cada dispositivo** de cada miembro del edificio (T7),
+con un despachador propio (cada 500 ms, lotes de 100) para que los correos en cola nunca lo retrasen. IAM publica
+los dispositivos en `AlertContactChanged` cuando un miembro registra uno (`POST /api/v1/device-tokens`).
+
+**Sin configurar nada, Notification usa el Fake**: no sale ningún push y el log dice `Fake push … to device …XXXXXX`.
+Para usar FCM HTTP v1 (la API heredada no se usa), en `deploy/.env`:
+
+| Variable | Para qué |
+|---|---|
+| `FIREBASE_CREDENTIALS_PATH` | Ruta **en esta máquina** del JSON de la cuenta de servicio, fuera de cualquier repositorio (en Windows, `C:/…/archivo.json`) |
+| `FIREBASE_PROJECT_ID` | Proyecto de Firebase |
+| `ALERT_PUSH_MIN_SEVERITY` | Severidad mínima que se envía por push (por defecto `HIGH`) |
+
+Compose monta ese archivo **solo lectura** en `/run/secrets/firebase-service-account.json`, pasa al servicio esa
+ruta del contenedor y `PUSH_PROVIDER=fcm`. Sin la variable monta un archivo vacío de relleno
+(`deploy/firebase/not-configured.json`, que nunca se lee) y `PUSH_PROVIDER` queda vacío: Fake. Si la variable está
+definida pero el archivo no existe, está vacío, no se puede leer o no es una cuenta de servicio, Notification **no
+arranca** y el log dice qué pasa con esa ruta, nunca el contenido. En Linux (la EC2 de la demo) el archivo debe poder
+leerlo el usuario `rumi` del contenedor, por ejemplo con `chmod 444`. No copies el JSON a `deploy/firebase/`: su
+`.gitignore` solo admite el archivo de relleno. La `firebaseConfig` web y la clave VAPID son públicas y van en el
+frontend (README de `rumi-notification-service`, "Push in the browser").
+
+`scripts/e2e-push-alert.sh` lo recorre con el Fake: un residente registra un navegador antes de unirse (no se
+publica nada), se une con una invitación y su navegador llega a Notification; registra un teléfono y refrescarlo no
+publica nada nuevo; un evento de riesgo `CRITICAL` deja un push `SENT` por dispositivo (en menos de 3 s) y un correo
+por miembro; el mismo evento repetido y una alerta `MEDIUM` no envían nada; el teléfono cambia de cuenta y su token
+pasa al otro usuario también en Notification; y ningún token ni dirección aparece en los logs. **Levántalo sin las
+credenciales**, aunque tu `.env` las tenga (las variables vacías de la shell mandan sobre `.env`):
+
+```bash
+cd rumi-backend/deploy
+FIREBASE_CREDENTIALS_PATH= FIREBASE_PROJECT_ID= COMPOSE_PROJECT_NAME=rumi-prueba docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-prueba bash scripts/e2e-push-alert.sh
+FIREBASE_CREDENTIALS_PATH= FIREBASE_PROJECT_ID= COMPOSE_PROJECT_NAME=rumi-prueba docker compose down -v
+```
+
+Para comprobar las credenciales reales sin entregar nada (FCM con `validate_only: true` a un token inventado), usa
+`FcmValidateOnlyCheck` del README de `rumi-notification-service` ("Integración con Firebase Cloud Messaging").
+
+**Volúmenes creados antes de T7:** `notificationsdb` no tiene `alert_devices` ni la columna `device_id` en
+`alert_dispatches`, así que Notification no arranca con la imagen nueva. Aplica el SQL "Also for T7" de la sección
+"Databases created before this change" del README de `rumi-notification-service` y después el `INSERT` de IAM
+(ahora también lleva los dispositivos ya registrados). Sin datos que conservar, `docker compose down -v`.

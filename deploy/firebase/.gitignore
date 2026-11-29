@@ -1,0 +1,5 @@
+# Only the empty placeholder belongs here. Never put a real service account file in this folder:
+# keep it outside the repository and point FIREBASE_CREDENTIALS_PATH in deploy/.env to it.
+*
+!.gitignore
+!not-configured.json
