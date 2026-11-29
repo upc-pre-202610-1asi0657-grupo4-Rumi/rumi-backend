@@ -142,7 +142,7 @@ check "alert_dispatches: 2 SENT" "2" \
       "$(wait_for 2 "sql notificationsdb \"SELECT count(*) FROM alert_dispatches WHERE alert_id = '$ALERT' AND status = 'SENT' AND sent_at IS NOT NULL\"")"
 check "alert_dispatches has no address column" 0 \
       "$(sql notificationsdb "SELECT count(*) FROM information_schema.columns WHERE table_name = 'alert_dispatches' AND column_name LIKE '%mail%'")"
-check "QA-01 query (EMAIL, sent >= 2)" "EMAIL t" \
+check "QA-01 query (EMAIL, sent >= 2)" "EMAIL true" \
       "$(sql notificationsdb "SELECT d.channel || ' ' || (count(*) FILTER (WHERE d.status = 'SENT') >= 2)::text FROM alert_dispatches d JOIN alerts a ON a.id = d.alert_id GROUP BY d.channel")"
 check "QA-01 p95 in seconds is a number" yes \
       "$(sql notificationsdb "SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM d.sent_at - a.created_at)) FROM alert_dispatches d JOIN alerts a ON a.id = d.alert_id WHERE d.status = 'SENT'" | grep -Eq '^[0-9.]+$' && echo yes || echo no)"
