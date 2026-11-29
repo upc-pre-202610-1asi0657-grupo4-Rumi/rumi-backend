@@ -272,6 +272,14 @@ services:
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
       FIREBASE_CREDENTIALS_PATH: /run/secrets/firebase-service-account.json
       ALERT_PUSH_MIN_SEVERITY: ${ALERT_PUSH_MIN_SEVERITY:-HIGH}
+      # CRITICAL alerts also go by SMS to the members who gave a phone with consent. fake (the default) sends
+      # nothing; aws is AWS End User Messaging SMS, which needs the paid plan of AWS and takes the credentials from
+      # the default AWS chain (never in this file). Caps per alert and per hour keep a bug from emptying the balance.
+      SMS_PROVIDER: ${SMS_PROVIDER:-fake}
+      SMS_MAX_PRICE: ${SMS_MAX_PRICE:-}
+      ALERT_SMS_MIN_SEVERITY: ${ALERT_SMS_MIN_SEVERITY:-CRITICAL}
+      ALERT_SMS_MAX_PER_ALERT: ${ALERT_SMS_MAX_PER_ALERT:-50}
+      ALERT_SMS_MAX_PER_HOUR: ${ALERT_SMS_MAX_PER_HOUR:-200}
     volumes:
       # Without FIREBASE_CREDENTIALS_PATH an empty placeholder is mounted (never read: the provider is the fake).
       - type: bind
