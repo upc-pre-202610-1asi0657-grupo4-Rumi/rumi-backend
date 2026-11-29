@@ -302,7 +302,9 @@ services:
       PAYMENTS_PROVIDER: ${PAYMENTS_PROVIDER:-fake}
       MERCADOPAGO_ACCESS_TOKEN: ${MERCADOPAGO_ACCESS_TOKEN:-}
       MERCADOPAGO_CHECKOUT_URL: ${MERCADOPAGO_CHECKOUT_URL:-sandbox}
-      MERCADOPAGO_AUTO_RETURN: ${MERCADOPAGO_AUTO_RETURN:-true}
+      # Empty: Billing turns auto_return off unless FRONTEND_BASE_URL is a public HTTPS URL (Mercado Pago rejects
+      # localhost back URLs with auto_return). true or false forces it.
+      MERCADOPAGO_AUTO_RETURN: ${MERCADOPAGO_AUTO_RETURN:-}
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:4200}
     depends_on:
       postgres:

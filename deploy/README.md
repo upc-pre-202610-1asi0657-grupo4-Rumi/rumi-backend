@@ -196,6 +196,7 @@ antes de activar la suscripción (una sola vez por pago). Detalles, tarjetas de 
 | `PAYMENTS_PROVIDER` | `fake` | `fake` (no cobra nada y vuelve como aprobado) o `mercadopago` |
 | `MERCADOPAGO_ACCESS_TOKEN` | vacío | Access token del vendedor (credenciales de **prueba** para la demo); obligatorio con `mercadopago`. Solo en `.env` |
 | `MERCADOPAGO_CHECKOUT_URL` | `sandbox` | `sandbox` (`sandbox_init_point`) o `production` (`init_point`) |
+| `MERCADOPAGO_AUTO_RETURN` | vacío | `true`/`false` manda. Vacío: Billing lo desactiva si `FRONTEND_BASE_URL` no es HTTPS público (Mercado Pago responde `400 invalid_auto_return` con `localhost`); el comprador vuelve con el botón "Volver al sitio" |
 | `FRONTEND_BASE_URL` | `http://localhost:4200` | Base de la URL de vuelta |
 
 `MERCADOPAGO_PUBLIC_KEY` no la usa el backend (Checkout Pro por redirección no la necesita); solo serviría en el
