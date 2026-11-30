@@ -508,3 +508,34 @@ COMPOSE_PROJECT_NAME=rumi-t10b docker compose down -v
 **Volúmenes creados antes de T10b:** aplica el SQL de "Databases created before this change" de IAM, Building,
 Billing y Notification (tablas nuevas y backfill por outbox de usuarios y edificios), o recrea las bases con
 `docker compose down -v`.
+
+## Plataforma de Rumi: usuarios y cuentas de soporte (T10c)
+
+Endpoints en IAM (detalle en su README, "Users and support accounts for the staff"):
+
+| Endpoint | Quién |
+|---|---|
+| `GET /api/v1/platform/users` (búsqueda, rol, estado, suscripción, orden), `GET /api/v1/platform/users/{id}`, `GET /api/v1/platform/users/summary` (con `signupsByMonth` de los últimos 12 meses, hora de Lima) | Ambos roles de plataforma |
+| `PATCH /api/v1/platform/users/{id}` (nombre o quitar el teléfono), `POST .../password-reset`, `POST .../activation` | Ambos roles |
+| `POST /api/v1/platform/users`, `PATCH .../role`, `POST .../anonymization`, `GET` y `POST /api/v1/platform/support-accounts` | Solo `PLATFORM_ADMIN` |
+
+- Las cuentas creadas por el personal quedan en `PENDING_ACTIVATION` y reciben un **enlace de activación** por correo
+  (72 horas, `PLATFORM_ACTIVATION_TTL`); al elegir la contraseña con él, la cuenta se activa. En local llega a Mailpit.
+- El personal nunca ve ni pone contraseñas y nunca pone un teléfono (requiere el consentimiento del usuario); puede
+  quitarlo a pedido del usuario.
+- Anonimizar borra los datos personales y conserva el UUID; Building y Notification se enteran por eventos. Un
+  administrador de un edificio no se anonimiza hasta cambiar su administrador (T10d).
+
+**Prueba de punta a punta.** `scripts/e2e-platform-users.sh`: accesos (401/403), cuenta de soporte y usuario creados y
+activados por correo, listado, detalle y resumen, corrección de nombre y teléfono, enlace de restablecimiento, cambio de
+rol y anonimización con sus efectos en Building y Notification, y la auditoría con motivo.
+
+```bash
+cd rumi-backend/deploy
+export PLATFORM_ADMIN_EMAIL=e2e.admin@rumi.dev PLATFORM_ADMIN_PASSWORD='<contraseña de prueba>'
+FIREBASE_CREDENTIALS_PATH= FIREBASE_PROJECT_ID= PAYMENTS_PROVIDER=fake SMS_PROVIDER=fake IGP_PROVIDER=fake   PLATFORM_BOOTSTRAP_ENABLED=true COMPOSE_PROJECT_NAME=rumi-t10c docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-t10c bash scripts/e2e-platform-users.sh
+COMPOSE_PROJECT_NAME=rumi-t10c docker compose down -v
+```
+
+T10c no cambia el esquema de ninguna base.
