@@ -382,3 +382,36 @@ SMS_PROVIDER=fake ALERT_SMS_MAX_PER_ALERT=1 COMPOSE_PROJECT_NAME=rumi-prueba doc
 **Volúmenes creados antes de este cambio:** `iamdb` no tiene `user_alert_phones` y `notificationsdb` no tiene
 `alert_recipients.phone` ni el canal `SMS`, así que IAM y Notification no arrancan con las imágenes nuevas. Aplica el
 SQL de "Databases created before this change" de ambos README, o `docker compose down -v` si no necesitas los datos.
+
+## Aislamiento entre edificios (T11, QA-04)
+
+Desde T11 cada servicio valida, además del gateway, que el usuario pertenece al edificio de la petición, con una sola
+política para todo el sistema:
+
+| Caso | Respuesta |
+|---|---|
+| Sin token o sin identidad | `401` |
+| El edificio de la petición (ruta, query o body) no está en el token (`X-Building-Id`) | `403`, sin consultar la base de datos: no revela si el edificio existe |
+| Un recurso pedido por su id (sensor, reporte de daño, inspección, alerta, umbral, índice de riesgo, suscripción) es de otro edificio | `404`, igual que si no existiera |
+| El rol no puede hacerlo (un residente que revisa daños, lee lecturas o índices de riesgo) | `403` |
+| Otro rol (un futuro `PLATFORM_ADMIN`) | `403` en todos los datos de edificios |
+
+`scripts/e2e-building-isolation.sh` lo demuestra en todos los servicios: dos administradores con un edificio cada uno
+y un residente del edificio A; A y el residente crean datos en A (sensor, reporte de daño, inspección, alerta, umbral,
+suscripción); el administrador B y el residente intentan leer y escribir en el edificio contrario y cada respuesta debe
+ser `401`/`403`/`404` según la tabla. Algunas filas de control comprueban que el dueño sí obtiene sus datos (`200`).
+Imprime una tabla `servicio | endpoint | quién | esperado | obtenido`. Levántalo con los Fakes:
+
+```bash
+cd rumi-backend/deploy
+FIREBASE_CREDENTIALS_PATH= FIREBASE_PROJECT_ID= PAYMENTS_PROVIDER=fake SMS_PROVIDER=fake \
+  COMPOSE_PROJECT_NAME=rumi-prueba docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-prueba bash scripts/e2e-building-isolation.sh
+COMPOSE_PROJECT_NAME=rumi-prueba docker compose down -v
+```
+
+Límite: no hay forma simple de crear un índice de riesgo real en A, así que `affected-zones` se prueba con un id que no
+existe (`404`, coherente con la política).
+
+**Para el frontend:** `GET /api/v1/buildings` ahora devuelve solo los edificios del token; tras registrar un edificio o
+aceptar una invitación hay que reemitir el token (`POST /api/v1/users/me/token`) antes de usar ese edificio.
