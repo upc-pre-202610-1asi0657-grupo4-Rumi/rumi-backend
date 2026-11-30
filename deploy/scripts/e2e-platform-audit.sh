@@ -83,7 +83,7 @@ check() {  # $1 service, $2 endpoint, $3 who, $4 expected status, $5 method, $6 
   record "$1" "$2" "$3" "$4" "$(call "$5" "$6" "$7" "${8:-}" | cut -d' ' -f1)"
 }
 
-sign_in() {  # $1 email -> prints "<userId> <token>"
+sign_in() {  # $1 email, $2 password -> prints "<userId> <token>"
   local response
   response="$(call POST /api/v1/authentication/sign-in '' "{\"email\":\"$1\",\"password\":\"$2\"}")"
   [ "${response%% *}" = 200 ] || { fail "sign-in $1 answered ${response%% *}"; return; }
@@ -200,12 +200,14 @@ record building "user_directory: R suspendido" "IAM → Building" SUSPENDED \
 check iam "DELETE /platform/users/{R}/suspension" "admin Rumi" 204 DELETE "/api/v1/platform/users/$R_ID/suspension" "$PA_TOKEN" "{\"reason\":\"$REASON\"}"
 record building "user_directory: R reactivado" "IAM → Building" ACTIVE \
        "$(wait_for ACTIVE "sql buildingsdb \"SELECT status FROM user_directory WHERE user_id = '$R_ID'\"")"
+# The suspension revoked the token of R (T10a): it signs in again.
+read -r _ R_TOKEN <<<"$(sign_in "$R_EMAIL" "$PASSWORD")"
 
 step "8. The timeline of A and of R in IAM"
 EXPECTED_A="ALERT_ACKNOWLEDGED,ALERT_RESOLVED,BUILDING_REGISTERED,INVITATION_CREATED,PAYMENT_RECORDED,SUBSCRIPTION_CHANGED,SUBSCRIPTION_CHANGED,USER_REGISTERED,USER_SIGNED_IN"
 record iam "línea de tiempo de A (9 entradas, una vez cada una)" "eventos" "$EXPECTED_A"        "$(wait_for "$EXPECTED_A" "timeline_types '$A_ID'")"
-EXPECTED_R="PLATFORM_USER_REACTIVATED,PLATFORM_USER_SUSPENDED,RESIDENT_JOINED_BUILDING,USER_REGISTERED,USER_SIGNED_IN"
-record iam "línea de tiempo de R" "eventos" "$EXPECTED_R" "$(timeline_types "$R_ID")"
+EXPECTED_R="PLATFORM_USER_REACTIVATED,PLATFORM_USER_SUSPENDED,RESIDENT_JOINED_BUILDING,USER_REGISTERED,USER_SIGNED_IN,USER_SIGNED_IN"
+record iam "línea de tiempo de R (2 inicios de sesión)" "eventos" "$EXPECTED_R" "$(timeline_types "$R_ID")"
 record iam "auditoría sin correos ni teléfonos" "sistema" 0 \
        "$(sql iamdb "SELECT count(*) FROM audit_entries WHERE details::text LIKE '%@%' OR details::text LIKE '%+51%' OR reason LIKE '%@%'")"
 
