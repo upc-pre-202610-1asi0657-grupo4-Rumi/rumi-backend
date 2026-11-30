@@ -466,3 +466,45 @@ COMPOSE_PROJECT_NAME=rumi-t10a docker compose down -v
 
 **Volúmenes creados antes de T10a:** aplica el SQL de "Databases created before this change" del README de
 `rumi-iam-service` en `iamdb`, o recrea las bases con `docker compose down -v`.
+
+## Plataforma de Rumi: auditoría, eventos y proyecciones (T10b)
+
+Cada servicio sigue siendo dueño de sus datos; lo que otro servicio necesita mostrar en la plataforma le llega por
+eventos y lo guarda en una copia local (proyección), sin llamadas síncronas entre servicios:
+
+| Evento | Publica (exchange) | Consume y guarda |
+|---|---|---|
+| `UserProfileChanged` (nombre, rol, estado; sin correo) | IAM (`rumi.iam.events`, outbox) | Building: `user_directory` |
+| `BuildingRegistered` + `name` | Building (`rumi.building-management.events`, outbox) | Billing: `building_directory` |
+| `InvitationCreated` | Building (outbox) | IAM: auditoría |
+| `SubscriptionChanged`, `PaymentRecorded` | Billing (`rumi.billing.events`, outbox nuevo) | IAM: `user_subscriptions` y auditoría; Building: `building_subscriptions` |
+| `AlertAcknowledged`, `AlertResolved` | Notification (`rumi.notification.events`, outbox nuevo) | IAM: auditoría |
+| `SeismicEventReported` | Seismic (`rumi.seismic-correlation.events`, directo) | Notification: `latest_reported_earthquake` |
+
+- Las proyecciones son idempotentes (`processed_events` o comparación de fechas) y un evento atrasado no pisa uno más
+  nuevo. Cada cola tiene su `.dlq`.
+- **Auditoría (IAM, `audit_entries`):** la línea de tiempo de cada usuario (registro, inicios de sesión, edificio,
+  invitaciones, suscripción, pagos, alertas) y las acciones del personal de Rumi con su motivo. Solo ids, tipos,
+  estados y montos; nunca correos, teléfonos ni tokens. Se borra lo que tiene más de `AUDIT_RETENTION` (365 días).
+- Lectura para ambos roles de plataforma: `GET /api/v1/platform/audit/users/{id}` (línea de tiempo) y
+  `GET /api/v1/platform/audit?actorId&subjectUserId&types&from&to&page&size` (acciones de plataforma). Detalle en el
+  README de `rumi-iam-service`.
+- Billing ahora necesita RabbitMQ (`RABBITMQ_*` en el compose).
+
+**Prueba de punta a punta.** `scripts/e2e-platform-audit.sh` recorre el flujo completo (registro, edificio,
+invitación, suscripción y pago con el Fake, una alerta reconocida y resuelta, una suspensión) y comprueba cada
+proyección, la línea de tiempo, quién lee la auditoría (401/403/200), los `400` de consultas inválidas, que no hay
+datos personales en la auditoría, que todos los outbox se publicaron y que las DLQ están vacías. Hasta T10c la cuenta
+de soporte se crea por SQL (fixture de la prueba).
+
+```bash
+cd rumi-backend/deploy
+export PLATFORM_ADMIN_EMAIL=e2e.admin@rumi.dev PLATFORM_ADMIN_PASSWORD='<contraseña de prueba>'
+FIREBASE_CREDENTIALS_PATH= FIREBASE_PROJECT_ID= PAYMENTS_PROVIDER=fake SMS_PROVIDER=fake IGP_PROVIDER=fake   PLATFORM_BOOTSTRAP_ENABLED=true COMPOSE_PROJECT_NAME=rumi-t10b docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-t10b bash scripts/e2e-platform-audit.sh
+COMPOSE_PROJECT_NAME=rumi-t10b docker compose down -v
+```
+
+**Volúmenes creados antes de T10b:** aplica el SQL de "Databases created before this change" de IAM, Building,
+Billing y Notification (tablas nuevas y backfill por outbox de usuarios y edificios), o recrea las bases con
+`docker compose down -v`.
