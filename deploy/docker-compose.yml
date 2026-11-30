@@ -104,6 +104,23 @@ services:
     networks:
       - rumi-net
 
+  # Token versions of the users (T10a): rumi-iam-service writes them and the gateway reads them to reject the tokens
+  # of revoked, suspended or expired users. Internal network only (no published port); append-only file on a volume,
+  # so a restart does not forget the revocations (IAM also writes them again when it starts).
+  redis:
+    image: redis:7.4.1-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", ""]
+    expose: ["6379"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - rumi-net
+
   rumi-api-gateway:
     build: { context: ../../rumi-api-gateway, args: { PORT: 8080 } }
     # The only port published to the network: every request goes through the gateway.
@@ -119,15 +136,29 @@ services:
       BILLING_SERVICE_URL: http://rumi-billing-service:8087
       MAINTENANCE_SERVICE_URL: http://rumi-maintenance-service:8088
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (at least 32 characters) before running docker compose}
+      # Revoked tokens (T10a): without Redis the gateway answers 503 to every request with a token (fails closed).
+      TOKEN_VERSION_STORE: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
     depends_on:
-      - rumi-building-service
-      - rumi-monitoring-service
-      - rumi-seismic-service
-      - rumi-iam-service
-      - rumi-notification-service
-      - rumi-safety-service
-      - rumi-billing-service
-      - rumi-maintenance-service
+      redis:
+        condition: service_healthy
+      rumi-building-service:
+        condition: service_started
+      rumi-monitoring-service:
+        condition: service_started
+      rumi-seismic-service:
+        condition: service_started
+      rumi-iam-service:
+        condition: service_started
+      rumi-notification-service:
+        condition: service_started
+      rumi-safety-service:
+        condition: service_started
+      rumi-billing-service:
+        condition: service_started
+      rumi-maintenance-service:
+        condition: service_started
     networks:
       - rumi-net
 
@@ -229,7 +260,19 @@ services:
       AWS_REGION: ${AWS_REGION:-us-east-1}
       SES_CONFIGURATION_SET: ${SES_CONFIGURATION_SET:-}
       PASSWORD_RESET_BASE_URL: ${PASSWORD_RESET_BASE_URL:-http://localhost:4200/reset-password}
+      # Token versions for the gateway (T10a).
+      TOKEN_VERSION_STORE: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      # Platform administrator created at startup (T10a), only with PLATFORM_BOOTSTRAP_ENABLED=true and credentials in
+      # .env; it fills a free slot (at most 2), is idempotent and never logs the password. Turn it off afterwards.
+      PLATFORM_BOOTSTRAP_ENABLED: ${PLATFORM_BOOTSTRAP_ENABLED:-false}
+      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-}
+      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
+      PLATFORM_SUPPORT_EXPIRY_CHECK: ${PLATFORM_SUPPORT_EXPIRY_CHECK:-PT1M}
     depends_on:
+      redis:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       rabbitmq:
@@ -351,6 +394,7 @@ services:
       - rumi-net
 
 volumes:
+  redis_data:
   postgres_data:
   timescaledb_data:
   rabbitmq_data:
