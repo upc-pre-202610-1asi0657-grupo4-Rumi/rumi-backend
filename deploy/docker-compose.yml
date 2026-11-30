@@ -270,6 +270,8 @@ services:
       PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-}
       PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
       PLATFORM_SUPPORT_EXPIRY_CHECK: ${PLATFORM_SUPPORT_EXPIRY_CHECK:-PT1M}
+      # Audit log of the platform (T10b): entries older than this are deleted every day.
+      AUDIT_RETENTION: ${AUDIT_RETENTION:-P365D}
     depends_on:
       redis:
         condition: service_healthy
@@ -373,8 +375,16 @@ services:
       # localhost back URLs with auto_return). true or false forces it.
       MERCADOPAGO_AUTO_RETURN: ${MERCADOPAGO_AUTO_RETURN:-}
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:4200}
+      # Events of Billing (T10b): SubscriptionChanged and PaymentRecorded through the outbox to rumi.billing.events;
+      # BuildingRegistered of Building for the directory of buildings.
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: rumi
+      RABBITMQ_PASSWORD: rumi
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
     networks:
       - rumi-net
