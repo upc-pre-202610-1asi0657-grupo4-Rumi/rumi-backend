@@ -3,8 +3,9 @@
 #   - the bootstrap created the PLATFORM_ADMIN of PLATFORM_ADMIN_EMAIL in a slot, and only one;
 #   - /api/v1/platform/** answers 401 without a token and 403 to an ADMINISTRATOR or RESIDENT; the critical operations
 #     answer 403 to PLATFORM_SUPPORT; the staff of Rumi gets 403 on the data of a building;
-#   - revoking the sessions or suspending a user makes the token it already has stop working at once (401), its token
-#     cannot be reissued, and a suspended user cannot sign in (403) until it is reactivated;
+#   - revoking the sessions or suspending a user makes the token it already has stop working (401: at once in IAM,
+#     within the 10 s the gateway caches a version), its token cannot be reissued, a new sign-in works at once, and a
+#     suspended user cannot sign in (403) until it is reactivated;
 #   - a support account past its access expiry date loses its token within seconds and cannot sign in;
 #   - every platform action needs a reason (400) and the suspension an explicit confirmation (400); they are audited;
 #   - without Redis the gateway refuses every request with a token (503) and recovers when Redis is back.
@@ -150,8 +151,9 @@ step "4. Revoking the sessions of A: its token stops working at once"
 check building "GET /buildings/{A} (control)" "admin edificio" 200 GET "/api/v1/buildings/$BUILDING_A" "$A_TOKEN"
 check iam "POST /platform/users/{A}/session-revocation sin motivo" "admin Rumi" 400 POST "/api/v1/platform/users/$A_ID/session-revocation" "$PA_TOKEN" '{"reason":"x"}'
 check iam "POST /platform/users/{A}/session-revocation" "admin Rumi" 204 POST "/api/v1/platform/users/$A_ID/session-revocation" "$PA_TOKEN" "{\"reason\":\"$REASON\"}"
-check building "GET /buildings/{A} con el token anterior" "admin edificio" 401 GET "/api/v1/buildings/$BUILDING_A" "$A_TOKEN"
-check iam "POST /users/me/token con el token anterior" "admin edificio" 401 POST /api/v1/users/me/token "$A_TOKEN" '{}'
+check iam "POST /users/me/token con el token anterior (IAM, al instante)" "admin edificio" 401 POST /api/v1/users/me/token "$A_TOKEN" '{}'
+sleep 11  # the gateway may reuse the version it read for up to 10 s (TOKEN_VERSION_CACHE_TTL)
+check building "GET /buildings/{A} con el token anterior (≤ 10 s)" "admin edificio" 401 GET "/api/v1/buildings/$BUILDING_A" "$A_TOKEN"
 read -r status A_TOKEN <<<"$(sign_in "t10a.admin.$RUN@rumi.dev" "$PASSWORD")"
 record iam "sign-in de nuevo" "admin edificio" 200 "$status"
 check building "GET /buildings/{A} con el token nuevo" "admin edificio" 200 GET "/api/v1/buildings/$BUILDING_A" "$A_TOKEN"
@@ -160,10 +162,13 @@ step "5. Suspending A: it cannot sign in until it is reactivated"
 check iam "POST /platform/users/{A}/suspension sin confirmar" "admin Rumi" 400 POST "/api/v1/platform/users/$A_ID/suspension" "$PA_TOKEN" "{\"reason\":\"$REASON\"}"
 check iam "POST /platform/users/{propio}/suspension" "admin Rumi" 409 POST "/api/v1/platform/users/$PA_ID/suspension" "$PA_TOKEN" "{\"reason\":\"$REASON\",\"confirm\":true,\"confirmTarget\":\"$PA_ID\"}"
 check iam "POST /platform/users/{A}/suspension" "admin Rumi" 204 POST "/api/v1/platform/users/$A_ID/suspension" "$PA_TOKEN" "{\"reason\":\"$REASON\",\"confirm\":true,\"confirmTarget\":\"$A_ID\"}"
-check building "GET /buildings/{A} suspendido" "admin edificio" 401 GET "/api/v1/buildings/$BUILDING_A" "$A_TOKEN"
+sleep 11
+check building "GET /buildings/{A} suspendido (≤ 10 s)" "admin edificio" 401 GET "/api/v1/buildings/$BUILDING_A" "$A_TOKEN"
 record iam "sign-in suspendido" "admin edificio" 403 "$(sign_in "t10a.admin.$RUN@rumi.dev" "$PASSWORD" | cut -d' ' -f1)"
 check iam "DELETE /platform/users/{A}/suspension" "admin Rumi" 204 DELETE "/api/v1/platform/users/$A_ID/suspension" "$PA_TOKEN" "{\"reason\":\"$REASON\"}"
-record iam "sign-in reactivado" "admin edificio" 200 "$(sign_in "t10a.admin.$RUN@rumi.dev" "$PASSWORD" | cut -d' ' -f1)"
+read -r status A_TOKEN <<<"$(sign_in "t10a.admin.$RUN@rumi.dev" "$PASSWORD")"
+record iam "sign-in reactivado" "admin edificio" 200 "$status"
+check building "GET /buildings/{A} reactivado (token nuevo, al instante)" "admin edificio" 200 GET "/api/v1/buildings/$BUILDING_A" "$A_TOKEN"
 record iam "auditoría: 3 acciones con motivo" "sistema" 3 \
        "$(sql iamdb "SELECT count(*) FROM audit_entries WHERE subject_user_id = '$A_ID' AND actor_id = '$PA_ID' AND reason = '$REASON'")"
 
