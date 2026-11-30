@@ -27,6 +27,7 @@ microservicios no publican puertos: el gateway los alcanza por la red interna `r
 | PostgreSQL / TimescaleDB | `127.0.0.1:5432` / `127.0.0.1:5433` | 5432 |
 | RabbitMQ AMQP / management | `127.0.0.1:5672` / `127.0.0.1:15672` | 5672 / 15672 |
 | Mailpit UI y API / SMTP | `127.0.0.1:8025` / `127.0.0.1:1025` | 8025 / 1025 |
+| Redis (versiones de token, T10a) | no se publica | 6379 |
 
 Las credenciales locales para las bases de datos y RabbitMQ son `rumi` / `rumi`.
 RabbitMQ Management queda disponible en `http://localhost:15672`. Los tests de
@@ -394,7 +395,7 @@ política para todo el sistema:
 | El edificio de la petición (ruta, query o body) no está en el token (`X-Building-Id`) | `403`, sin consultar la base de datos: no revela si el edificio existe |
 | Un recurso pedido por su id (sensor, reporte de daño, inspección, alerta, umbral, índice de riesgo, suscripción) es de otro edificio | `404`, igual que si no existiera |
 | El rol no puede hacerlo (un residente que revisa daños, lee lecturas o índices de riesgo) | `403` |
-| Otro rol (un futuro `PLATFORM_ADMIN`) | `403` en todos los datos de edificios |
+| Un rol de plataforma (`PLATFORM_ADMIN`, `PLATFORM_SUPPORT`, T10) | `403` en todos los datos de edificios |
 
 `scripts/e2e-building-isolation.sh` lo demuestra en todos los servicios: dos administradores con un edificio cada uno
 y un residente del edificio A; A y el residente crean datos en A (sensor, reporte de daño, inspección, alerta, umbral,
@@ -415,3 +416,53 @@ existe (`404`, coherente con la política).
 
 **Para el frontend:** `GET /api/v1/buildings` ahora devuelve solo los edificios del token; tras registrar un edificio o
 aceptar una invitación hay que reemitir el token (`POST /api/v1/users/me/token`) antes de usar ese edificio.
+
+## Plataforma de Rumi: roles y revocación (T10a)
+
+Dos roles para el personal de Rumi, que solo usan `/api/v1/platform/**` (detalle en los README de `rumi-iam-service` y
+`rumi-api-gateway`):
+
+| Rol | Cuentas | Puede |
+|---|---|---|
+| `PLATFORM_ADMIN` (Admin Rumi) | Máximo 2, nunca por sign-up | Todo lo de soporte y las operaciones críticas (en T10a: revocar sesiones, suspender y reactivar) |
+| `PLATFORM_SUPPORT` (Soporte Rumi) | Con fecha de vencimiento obligatoria (≤ 90 días), los crea un Admin (T10c) | Ver y gestionar lo no crítico; `403` en lo crítico |
+
+Ninguno ve contraseñas, suplanta usuarios ni ve datos operativos de los edificios (`403`). Cada acción lleva un
+motivo y queda auditada; las destructivas piden confirmación explícita.
+
+**Redis.** IAM escribe la versión de token de cada usuario en el servicio `redis` (solo red interna, sin puerto
+publicado, AOF en el volumen `redis_data`). El gateway rechaza con `401` un token de una versión anterior (sesiones
+revocadas, usuario suspendido o soporte vencido) y, si no puede leer Redis, responde `503` a toda petición con token
+(falla cerrado); el sign-in sigue funcionando. Si Redis pierde sus datos, IAM los vuelve a escribir al arrancar.
+
+**Primer administrador (bootstrap).** En `deploy/.env` (nunca en Git):
+
+```bash
+PLATFORM_BOOTSTRAP_ENABLED=true
+PLATFORM_ADMIN_EMAIL=<correo nominativo>
+PLATFORM_ADMIN_PASSWORD=<de 8 caracteres a 72 bytes>
+```
+
+`docker compose up -d rumi-iam-service`: IAM crea el `PLATFORM_ADMIN` en el primer espacio libre (de 2), es idempotente
+y nunca registra la contraseña. Para el segundo administrador, repite con otro correo. **Después, vuelve a poner
+`PLATFORM_BOOTSTRAP_ENABLED=false` y borra la contraseña de `.env`.** El job de vencimiento de soporte corre cada
+`PLATFORM_SUPPORT_EXPIRY_CHECK` (1 minuto).
+
+**Prueba de punta a punta.** `scripts/e2e-platform-roles.sh` comprueba quién llega a `/platform/**` (sin token `401`;
+administrador y residente de edificio `403`; soporte `403` en lo crítico), que la plataforma recibe `403` en los datos
+de un edificio, la revocación, la suspensión con y sin confirmación, el vencimiento de una cuenta de soporte, la
+auditoría y el `503` sin Redis. Hasta T10c no existe el endpoint para crear cuentas de soporte, así que el script
+convierte un usuario en soporte por SQL (solo como fixture de la prueba).
+
+```bash
+cd rumi-backend/deploy
+export PLATFORM_ADMIN_EMAIL=e2e.admin@rumi.dev PLATFORM_ADMIN_PASSWORD='<contraseña de prueba>'
+FIREBASE_CREDENTIALS_PATH= FIREBASE_PROJECT_ID= PAYMENTS_PROVIDER=fake SMS_PROVIDER=fake \
+  PLATFORM_BOOTSTRAP_ENABLED=true PLATFORM_SUPPORT_EXPIRY_CHECK=PT5S \
+  COMPOSE_PROJECT_NAME=rumi-t10a docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-t10a bash scripts/e2e-platform-roles.sh
+COMPOSE_PROJECT_NAME=rumi-t10a docker compose down -v
+```
+
+**Volúmenes creados antes de T10a:** aplica el SQL de "Databases created before this change" del README de
+`rumi-iam-service` en `iamdb`, o recrea las bases con `docker compose down -v`.
