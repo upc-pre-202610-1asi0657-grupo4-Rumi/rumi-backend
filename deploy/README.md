@@ -305,6 +305,9 @@ Si no necesitas los datos, `docker compose down -v` recrea todo desde los `docs/
 MinIO es el almacenamiento de archivos local, compatible con S3: `rumi-maintenance-service` usa el mismo adaptador
 contra Amazon S3 en la nube. El servicio nunca recibe la imagen: firma una URL y el navegador sube la foto directo
 al bucket privado `rumi-maintenance-photos`, que `minio-init` crea al levantar el stack (sin acceso anónimo).
+La imagen es `pgsty/silo`, el fork comunitario del servidor MinIO, porque MinIO Inc. retiró `minio/minio` y
+`minio/mc` de Docker Hub en septiembre de 2026. Tiene la misma API S3, las mismas variables `MINIO_*`, la consola y
+el cliente `mc`.
 
 1. El frontend llama a `POST /api/v1/uploads/presigned` con `{buildingId, purpose, contentType, sizeBytes}` y recibe
    `uploadUrl` (vence en 5 minutos), `headers`, `photoUrl`, `readUrl`, `objectKey` y `expiresAt`.
