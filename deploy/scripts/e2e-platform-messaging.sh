@@ -24,6 +24,8 @@ trap 'rm -rf "$WORK"' EXIT
 # In Git Bash on Windows, curl and python are Windows programs: they do not understand /tmp in "-F name=@/tmp/...",
 # so the folder goes as C:/... (Git Bash, curl and python all read that form).
 command -v cygpath >/dev/null 2>&1 && WORK="$(cygpath -m "$WORK")"
+# Python on Windows reads a pipe in the code page of the system, so the "·" of the Mailpit JSON would not match.
+export PYTHONUTF8=1
 BODY="$WORK/body"
 
 BASE="${BASE:-http://localhost:8080}"
