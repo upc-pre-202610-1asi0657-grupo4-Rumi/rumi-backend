@@ -198,8 +198,23 @@ antes de activar la suscripción (una sola vez por pago). Detalles, tarjetas de 
 | `PAYMENTS_PROVIDER` | `fake` | `fake` (no cobra nada y vuelve como aprobado) o `mercadopago` |
 | `MERCADOPAGO_ACCESS_TOKEN` | vacío | Access token del vendedor (credenciales de **prueba** para la demo); obligatorio con `mercadopago`. Solo en `.env` |
 | `MERCADOPAGO_CHECKOUT_URL` | `sandbox` | `sandbox` (`sandbox_init_point`) o `production` (`init_point`) |
+| `MERCADOPAGO_WEBHOOK_SECRET` | vacío | Clave secreta de la sección *Webhooks* de Mercado Pago; sin ella el webhook responde `401`. Solo en `.env` (en la nube, desde SSM) |
 | `MERCADOPAGO_AUTO_RETURN` | vacío | `true`/`false` manda. Vacío: Billing lo desactiva si `FRONTEND_BASE_URL` no es HTTPS público (Mercado Pago responde `400 invalid_auto_return` con `localhost`); el comprador vuelve con el botón "Volver al sitio" |
 | `FRONTEND_BASE_URL` | `http://localhost:4200` | Base de la URL de vuelta |
+
+**Webhook firmado.** Mercado Pago avisa del pago aunque el comprador cierre la pestaña (también pendiente → aprobado).
+En el panel de la aplicación de Mercado Pago, sección *Webhooks* (modo de prueba para la demo):
+
+- URL: `https://<dominio>/api/v1/payments/webhooks/mercadopago` (ruta pública del gateway; necesita HTTPS público,
+  `localhost` no sirve).
+- Evento: **Pagos**.
+- La *clave secreta* que muestra el panel va en `MERCADOPAGO_WEBHOOK_SECRET`. En la nube se guarda en SSM Parameter
+  Store como `/rumi/demo/MERCADOPAGO_WEBHOOK_SECRET` (SecureString) y se escribe en el `.env` de la EC2 al desplegar;
+  nunca en Git.
+
+Billing valida la firma `x-signature` (rechaza las de más de 5 minutos), consulta el pago a Mercado Pago y aplica la
+misma confirmación idempotente que la vuelta del navegador. Detalles: README de `rumi-billing-service`, "Signed
+webhook".
 
 `MERCADOPAGO_PUBLIC_KEY` no la usa el backend (Checkout Pro por redirección no la necesita); solo serviría en el
 frontend con Bricks.
