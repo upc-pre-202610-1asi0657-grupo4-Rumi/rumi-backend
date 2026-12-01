@@ -583,6 +583,30 @@ COMPOSE_PROJECT_NAME=rumi-t10c docker compose down -v
 
 T10c no cambia el esquema de ninguna base.
 
+## Plataforma de Rumi: mensajería (T10e)
+
+- **Correo (IAM).** `POST /api/v1/platform/communications/email` (multipart): un `PLATFORM_ADMIN` escribe a un usuario
+  (`userId`) o a todos los activos de un rol (`role`), con un PDF opcional de hasta 5 MB. Exige `reason`, deja una
+  entrada `PLATFORM_EMAIL_SENT` por destinatario sin el contenido y sale por Mailpit en local (SES en la nube).
+- **SMS (Notification).** `POST /api/v1/platform/communications/sms/preview` con `{template, params?}` y luego
+  `POST /api/v1/platform/communications/sms` con `{previewId, reason, confirm: true}`. Solo plantillas cerradas
+  (`LATEST_EARTHQUAKE`, `DRILL_SCHEDULED`, `CHANNEL_TEST`), a los miembros con teléfono y consentimiento, con topes por
+  envío (`PLATFORM_SMS_MAX_PER_SEND`, 200) y por hora (`PLATFORM_SMS_MAX_PER_HOUR`, 300). IAM registra
+  `PLATFORM_SMS_SENT` con el motivo. El proveedor real de SMS sigue bloqueado por el plan gratuito de AWS: en la demo
+  se usa el fake.
+- `PLATFORM_SUPPORT` recibe `403` en las dos rutas, en el gateway y en el servicio.
+
+`scripts/e2e-platform-messaging.sh` lo recorre de punta a punta (correo con PDF en Mailpit, plantillas de SMS,
+auditoría, permisos y validaciones) e imprime una tabla servicio | endpoint | quién | esperado | obtenido:
+
+```bash
+cd rumi-backend/deploy
+export PLATFORM_ADMIN_EMAIL=e2e.admin@rumi.dev PLATFORM_ADMIN_PASSWORD='<al menos 8 caracteres>'
+FIREBASE_CREDENTIALS_PATH= FIREBASE_PROJECT_ID= PAYMENTS_PROVIDER=fake SMS_PROVIDER=fake IGP_PROVIDER=fake \
+  PLATFORM_BOOTSTRAP_ENABLED=true COMPOSE_PROJECT_NAME=rumi-t10e docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-t10e bash scripts/e2e-platform-messaging.sh
+COMPOSE_PROJECT_NAME=rumi-t10e docker compose down -v
+```
 ## Contratos que pide el frontend: tanda F1
 
 De `rumi-frontend/docs/backend-gaps.md` (rama `feature/backend-integration`):
