@@ -21,6 +21,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+# In Git Bash on Windows, curl and python are Windows programs: they do not understand /tmp in "-F name=@/tmp/...",
+# so the folder goes as C:/... (Git Bash, curl and python all read that form).
+command -v cygpath >/dev/null 2>&1 && WORK="$(cygpath -m "$WORK")"
 BODY="$WORK/body"
 
 BASE="${BASE:-http://localhost:8080}"
