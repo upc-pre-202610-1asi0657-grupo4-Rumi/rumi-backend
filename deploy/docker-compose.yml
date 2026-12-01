@@ -104,6 +104,48 @@ services:
     networks:
       - rumi-net
 
+  # Private file storage of the photos of damage reports and findings (F2), compatible with S3: the same adapter
+  # of rumi-maintenance-service talks to Amazon S3 in the cloud. The browser uploads with the presigned URL that
+  # Maintenance signs for http://localhost:9000, so the API is published on this machine only. Console (to see the
+  # objects): http://127.0.0.1:9001 with MINIO_ROOT_USER / MINIO_ROOT_PASSWORD. CORS only for the frontend origin.
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-rumi-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-rumi-minio-local}
+      MINIO_API_CORS_ALLOW_ORIGIN: ${FRONTEND_BASE_URL:-http://localhost:4200}
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - rumi-net
+
+  # One-shot: creates the private bucket of the photos (no anonymous access) and exits.
+  minio-init:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mc alias set rumi http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
+        mc mb --ignore-existing rumi/$$PHOTOS_BUCKET &&
+        mc anonymous set none rumi/$$PHOTOS_BUCKET
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-rumi-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-rumi-minio-local}
+      PHOTOS_BUCKET: rumi-maintenance-photos
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - rumi-net
+
   # Token versions of the users (T10a): rumi-iam-service writes them and the gateway reads them to reject the tokens
   # of revoked, suspended or expired users. Internal network only (no published port); append-only file on a volume,
   # so a restart does not forget the revocations (IAM also writes them again when it starts).
@@ -397,9 +439,19 @@ services:
       MAINTENANCE_DB_URL: jdbc:postgresql://postgres:5432/maintenancedb
       MAINTENANCE_DB_USERNAME: rumi
       MAINTENANCE_DB_PASSWORD: rumi
+      # Photos (F2): presigned URLs for the MinIO bucket, signed for the host the browser reaches. The MinIO user
+      # goes in the variables of the default AWS chain; in the cloud there are none (role of the instance).
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-s3}
+      STORAGE_S3_BUCKET: rumi-maintenance-photos
+      STORAGE_S3_PUBLIC_ENDPOINT: ${STORAGE_S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-rumi-minio}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-rumi-minio-local}
     depends_on:
       postgres:
         condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
     networks:
       - rumi-net
 
@@ -408,6 +460,7 @@ volumes:
   postgres_data:
   timescaledb_data:
   rabbitmq_data:
+  minio_data:
 
 networks:
   rumi-net:
