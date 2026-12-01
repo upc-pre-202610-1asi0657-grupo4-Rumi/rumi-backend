@@ -438,6 +438,7 @@ services:
       # credentials for the demo). The token is never written in this file.
       PAYMENTS_PROVIDER: ${PAYMENTS_PROVIDER:-fake}
       MERCADOPAGO_ACCESS_TOKEN: ${MERCADOPAGO_ACCESS_TOKEN:-}
+      MERCADOPAGO_WEBHOOK_SECRET: ${MERCADOPAGO_WEBHOOK_SECRET:-}
       MERCADOPAGO_CHECKOUT_URL: ${MERCADOPAGO_CHECKOUT_URL:-sandbox}
       # Empty: Billing turns auto_return off unless FRONTEND_BASE_URL is a public HTTPS URL (Mercado Pago rejects
       # localhost back URLs with auto_return). true or false forces it.
