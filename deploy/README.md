@@ -583,6 +583,47 @@ COMPOSE_PROJECT_NAME=rumi-t10c docker compose down -v
 
 T10c no cambia el esquema de ninguna base.
 
+## Memoria de los servicios (límites de la JVM)
+
+Cada servicio Java tiene un tope de memoria para que el stack completo quepa en una laptop de 16 GB:
+
+- `mem_limit: 512m` por contenedor (`JAVA_MEM_LIMIT` en `.env` lo cambia para todos).
+- `JAVA_TOOL_OPTIONS` (ancla `x-java-memory`; `JAVA_MEMORY_OPTIONS` en `.env` la reemplaza):
+  `-XX:MaxRAMPercentage=60` (el heap sigue al límite del contenedor: unos 300 MB), `-XX:+UseSerialGC` (el recolector
+  con menos sobrecosto para heaps chicos), `-Xss512k`, `-XX:ReservedCodeCacheSize=48m` y `-XX:MaxMetaspaceSize=160m`.
+
+Sin esto, cada JVM dimensiona su heap con el 25 % de la memoria de la VM de Docker (unos 3,9 GB en una laptop de
+16 GB) y no tiene apuro en recolectar: nueve servicios podían crecer sin tope. Medido con `docker stats` en el mismo
+stack (los 9 servicios con PostgreSQL, TimescaleDB, RabbitMQ, Redis y Mailpit), después de correr
+`e2e-building-isolation.sh`, `e2e-platform-roles.sh` y `e2e-frontend-contracts.sh`:
+
+| Contenedor | Antes (sin límites) | Después (con límites) |
+|---|---|---|
+| `rumi-api-gateway` | 435 MiB | 282 MiB / 512 MiB |
+| `rumi-billing-service` | 383 MiB | 280 MiB / 512 MiB |
+| `rumi-building-service` | 375 MiB | 319 MiB / 512 MiB |
+| `rumi-iam-service` | 451 MiB | 383 MiB / 512 MiB |
+| `rumi-maintenance-service` | 276 MiB | 248 MiB / 512 MiB |
+| `rumi-monitoring-service` | 311 MiB | 272 MiB / 512 MiB |
+| `rumi-notification-service` | 354 MiB | 307 MiB / 512 MiB |
+| `rumi-safety-service` | 330 MiB | 258 MiB / 512 MiB |
+| `rumi-seismic-service` | 411 MiB | 327 MiB / 512 MiB |
+| `mailpit` | 11 MiB | 12 MiB |
+| `postgres` | 182 MiB | 182 MiB |
+| `rabbitmq` | 161 MiB | 162 MiB |
+| `redis` | 8 MiB | 6 MiB |
+| `timescaledb` | 163 MiB | 162 MiB |
+| **9 servicios Java** | **3326 MiB** | **2676 MiB** (tope: 4608 MiB) |
+| **Infraestructura** | **525 MiB** | **524 MiB** |
+| **Total** | **3851 MiB** | **3200 MiB** |
+
+- Los 9 arrancan con 512 MB y las tres suites pasan sin reinicios ni `OOMKilled`; ningún servicio necesitó más.
+- El más cercano al tope es `rumi-iam-service` (~75 %). Si un servicio se cae por memoria (`docker inspect -f
+  '{{.State.OOMKilled}}' <contenedor>` da `true`), súbele el límite solo a él en un override, por ejemplo
+  `mem_limit: 768m`, y anótalo aquí.
+- Construye las imágenes de a una (`docker compose build <servicio>`): compilar varios proyectos Maven en paralelo
+  es lo que agota la memoria de la laptop, no los servicios corriendo.
+  
 ## Plataforma de Rumi: mensajería (T10e)
 
 - **Correo (IAM).** `POST /api/v1/platform/communications/email` (multipart): un `PLATFORM_ADMIN` escribe a un usuario
