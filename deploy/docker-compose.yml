@@ -1,10 +1,186 @@
-# Rumi completo en local con el perfil dev (H2 en memoria, sin RabbitMQ ni PostgreSQL).
-# Requiere los 9 repositorios clonados lado a lado (ver clone-all.sh). Uso, desde rumi-backend/deploy:  docker compose up --build
+# Rumi completo en local con infraestructura real.
+# Requiere los 9 repositorios clonados lado a lado (ver clone-all.sh).
+# Uso, desde rumi-backend/deploy: docker compose up --build
+# Solo el gateway (8080) se publica en la red; la infraestructura, solo en 127.0.0.1.
+# Puertos de los servicios para depurar: -f docker-compose.yml -f docker-compose.debug.yml
+# Memory of the Java services, so the whole stack fits in a 16 GB laptop (README, "Memoria de los servicios").
+# Without it each JVM sizes its heap from the memory of the Docker VM (25 % of it) and keeps garbage it does not need
+# to collect. MaxRAMPercentage makes the heap follow mem_limit; SerialGC has the least overhead for small heaps.
+# JAVA_MEMORY_OPTIONS / JAVA_MEM_LIMIT in .env change them for every service.
+x-java-memory: &java-memory
+  JAVA_TOOL_OPTIONS: ${JAVA_MEMORY_OPTIONS:--XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=160m}
+
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: rumi
+      POSTGRES_PASSWORD: rumi
+      POSTGRES_DB: buildingsdb
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../../rumi-building-service/docs/schema.sql:/docker-entrypoint-initdb.d/01-building-schema.sql:ro
+      - ./postgres/init/02-create-seismic-database.sql:/docker-entrypoint-initdb.d/02-create-seismic-database.sql:ro
+      - ./postgres/init/03-create-notifications-database.sql:/docker-entrypoint-initdb.d/03-create-notifications-database.sql:ro
+      - ../../rumi-notification-service/docs/schema.sql:/opt/rumi/notification-schema.sql:ro
+      - ../../rumi-iam-service/docs/schema.sql:/opt/rumi/iam-schema.sql:ro
+      - ./postgres/init/04-create-iam-database.sql:/docker-entrypoint-initdb.d/04-create-iam-database.sql:ro
+      - ../../rumi-billing-service/docs/schema.sql:/opt/rumi/billing-schema.sql:ro
+      - ./postgres/init/05-create-billing-database.sql:/docker-entrypoint-initdb.d/05-create-billing-database.sql:ro
+      # Long syntax: if a source file is missing, Compose fails instead of creating an empty directory.
+      - type: bind
+        source: ../../rumi-safety-service/docs/schema.sql
+        target: /opt/rumi/safety-schema.sql
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./postgres/init/06-create-evacuation-database.sql
+        target: /docker-entrypoint-initdb.d/06-create-evacuation-database.sql
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../../rumi-maintenance-service/docs/schema.sql
+        target: /opt/rumi/maintenance-schema.sql
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./postgres/init/07-create-maintenance-database.sql
+        target: /docker-entrypoint-initdb.d/07-create-maintenance-database.sql
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # TCP, not the socket: while the init scripts run, PostgreSQL only listens on the socket, so the
+      # services wait until every database and schema has been created.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rumi -d buildingsdb"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - rumi-net
+
+  timescaledb:
+    image: timescale/timescaledb:2.17.2-pg16
+    environment:
+      POSTGRES_USER: rumi
+      POSTGRES_PASSWORD: rumi
+      POSTGRES_DB: sensorreadingsdb
+    ports: ["127.0.0.1:5433:5432"]
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+      - ./timescaledb/init/01-enable-timescaledb.sql:/docker-entrypoint-initdb.d/01-enable-timescaledb.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rumi -d sensorreadingsdb"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - rumi-net
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    environment:
+      RABBITMQ_DEFAULT_USER: rumi
+      RABBITMQ_DEFAULT_PASS: rumi
+    # Only on this machine: the notification tests still use the local broker (127.0.0.1:5672).
+    ports: ["127.0.0.1:5672:5672", "127.0.0.1:15672:15672"]
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - rumi-net
+
+  # Catches every email of the local stack (nothing reaches real mailboxes). UI and API only on this machine:
+  # http://127.0.0.1:8025. SMTP on 127.0.0.1:1025 for services run outside Docker. Messages are not persisted.
+  mailpit:
+    image: axllent/mailpit:v1.33.1
+    ports: ["127.0.0.1:8025:8025", "127.0.0.1:1025:1025"]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - rumi-net
+
+  # Private file storage of the photos of damage reports and findings (F2), compatible with S3: the same adapter
+  # of rumi-maintenance-service talks to Amazon S3 in the cloud. The browser uploads with the presigned URL that
+  # Maintenance signs for http://localhost:9000, so the API is published on this machine only. Console (to see the
+  # objects): http://127.0.0.1:9001 with MINIO_ROOT_USER / MINIO_ROOT_PASSWORD. CORS only for the frontend origin.
+  # MinIO Inc. removed minio/minio and minio/mc from Docker Hub (September 2026) and quay.io refuses anonymous pulls,
+  # so the image is Silo, the community fork of the MinIO server: same S3 API, MINIO_* variables, console and bundled
+  # mc, so the service, the healthcheck and minio-init stay the same.
+  minio:
+    image: docker.io/pgsty/silo:RELEASE.2026-10-26T00-00-00Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-rumi-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-rumi-minio-local}
+      MINIO_API_CORS_ALLOW_ORIGIN: ${FRONTEND_BASE_URL:-http://localhost:4200}
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - rumi-net
+
+  # One-shot: creates the private bucket of the photos (no anonymous access) and exits.
+  minio-init:
+    image: docker.io/pgsty/silo:RELEASE.2026-10-26T00-00-00Z
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mc alias set rumi http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
+        mc mb --ignore-existing rumi/$$PHOTOS_BUCKET &&
+        mc anonymous set none rumi/$$PHOTOS_BUCKET
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-rumi-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-rumi-minio-local}
+      PHOTOS_BUCKET: rumi-maintenance-photos
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - rumi-net
+
+  # Token versions of the users (T10a): rumi-iam-service writes them and the gateway reads them to reject the tokens
+  # of revoked, suspended or expired users. Internal network only (no published port); append-only file on a volume,
+  # so a restart does not forget the revocations (IAM also writes them again when it starts).
+  redis:
+    image: redis:7.4.1-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", ""]
+    expose: ["6379"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - rumi-net
+
   rumi-api-gateway:
     build: { context: ../../rumi-api-gateway, args: { PORT: 8080 } }
+    # The only port published to the network: every request goes through the gateway.
     ports: ["8080:8080"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
     environment:
+      <<: *java-memory
+      SERVER_PORT: 8080
       BUILDING_SERVICE_URL: http://rumi-building-service:8081
       MONITORING_SERVICE_URL: http://rumi-monitoring-service:8082
       SEISMIC_SERVICE_URL: http://rumi-seismic-service:8083
@@ -13,30 +189,307 @@ services:
       SAFETY_SERVICE_URL: http://rumi-safety-service:8086
       BILLING_SERVICE_URL: http://rumi-billing-service:8087
       MAINTENANCE_SERVICE_URL: http://rumi-maintenance-service:8088
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (at least 32 characters) before running docker compose}
+      # Revoked tokens (T10a): without Redis the gateway answers 503 to every request with a token (fails closed).
+      TOKEN_VERSION_STORE: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    depends_on:
+      redis:
+        condition: service_healthy
+      rumi-building-service:
+        condition: service_started
+      rumi-monitoring-service:
+        condition: service_started
+      rumi-seismic-service:
+        condition: service_started
+      rumi-iam-service:
+        condition: service_started
+      rumi-notification-service:
+        condition: service_started
+      rumi-safety-service:
+        condition: service_started
+      rumi-billing-service:
+        condition: service_started
+      rumi-maintenance-service:
+        condition: service_started
+    networks:
+      - rumi-net
+
   rumi-building-service:
     build: { context: ../../rumi-building-service, args: { PORT: 8081 } }
-    ports: ["8081:8081"]
-    environment: { SPRING_PROFILES_ACTIVE: dev }
+    expose: ["8081"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
+    environment:
+      <<: *java-memory
+      SERVER_PORT: 8081
+      BUILDING_DB_URL: jdbc:postgresql://postgres:5432/buildingsdb
+      BUILDING_DB_USERNAME: rumi
+      BUILDING_DB_PASSWORD: rumi
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: rumi
+      RABBITMQ_PASSWORD: rumi
+      MESSAGING_ENABLED: "true"
+      # How long a resident invitation lasts and the frontend page that opens its #token= link.
+      INVITATION_TTL: ${INVITATION_TTL:-P7D}
+      INVITATION_BASE_URL: ${INVITATION_BASE_URL:-http://localhost:4200/invitacion}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - rumi-net
+
   rumi-monitoring-service:
     build: { context: ../../rumi-monitoring-service, args: { PORT: 8082 } }
-    ports: ["8082:8082"]
-    environment: { SPRING_PROFILES_ACTIVE: dev }
+    expose: ["8082"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
+    environment:
+      <<: *java-memory
+      SERVER_PORT: 8082
+      MONITORING_DB_URL: jdbc:postgresql://timescaledb:5432/sensorreadingsdb
+      MONITORING_DB_USERNAME: rumi
+      MONITORING_DB_PASSWORD: rumi
+      RUMI_TIMESCALE_HYPERTABLE_INITIALIZATION: "true"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: rumi
+      RABBITMQ_PASSWORD: rumi
+      MESSAGING_ENABLED: "true"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - rumi-net
+
   rumi-seismic-service:
     build: { context: ../../rumi-seismic-service, args: { PORT: 8083 } }
-    ports: ["8083:8083"]
-    environment: { SPRING_PROFILES_ACTIVE: dev }
+    expose: ["8083"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
+    environment:
+      <<: *java-memory
+      SERVER_PORT: 8083
+      SEISMIC_DB_URL: jdbc:postgresql://postgres:5432/seismiceventsdb
+      SEISMIC_DB_USERNAME: rumi
+      SEISMIC_DB_PASSWORD: rumi
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: rumi
+      RABBITMQ_PASSWORD: rumi
+      MESSAGING_ENABLED: "true"
+      # Earthquakes reported by the IGP (T8): arcgis reads the public ArcGIS service of the IGP every
+      # IGP_POLL_INTERVAL; fake reads a saved real answer (no internet). The app and its tests default to fake.
+      IGP_PROVIDER: ${IGP_PROVIDER:-arcgis}
+      IGP_POLL_INTERVAL: ${IGP_POLL_INTERVAL:-60s}
+      IGP_STALE_AFTER: ${IGP_STALE_AFTER:-3m}
+      IGP_FAKE_FAIL: ${IGP_FAKE_FAIL:-false}
+      # Smallest IGP magnitude that is correlated with the buildings' readings; lower it for a demo.
+      CORRELATION_MIN_MAGNITUDE: ${CORRELATION_MIN_MAGNITUDE:-4.5}
+      RISK_STRATEGY: ${RISK_STRATEGY:-rule-based}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - rumi-net
+
   rumi-iam-service:
     build: { context: ../../rumi-iam-service, args: { PORT: 8084 } }
-    ports: ["8084:8084"]
+    expose: ["8084"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
+    environment:
+      <<: *java-memory
+      SERVER_PORT: 8084
+      IAM_DB_URL: jdbc:postgresql://postgres:5432/iamdb
+      IAM_DB_USERNAME: rumi
+      IAM_DB_PASSWORD: rumi
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (at least 32 characters) before running docker compose}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: rumi
+      RABBITMQ_PASSWORD: rumi
+      # Password reset emails: smtp goes to Mailpit; ses uses Amazon SES with the default AWS credential chain
+      # (on EC2, the role of the instance). No credentials in this file.
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+      EMAIL_FROM: ${EMAIL_FROM:-Rumi <no-reply@rumi.local>}
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      SES_CONFIGURATION_SET: ${SES_CONFIGURATION_SET:-}
+      PASSWORD_RESET_BASE_URL: ${PASSWORD_RESET_BASE_URL:-http://localhost:4200/reset-password}
+      # Token versions for the gateway (T10a).
+      TOKEN_VERSION_STORE: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      # Platform administrator created at startup (T10a), only with PLATFORM_BOOTSTRAP_ENABLED=true and credentials in
+      # .env; it fills a free slot (at most 2), is idempotent and never logs the password. Turn it off afterwards.
+      PLATFORM_BOOTSTRAP_ENABLED: ${PLATFORM_BOOTSTRAP_ENABLED:-false}
+      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-}
+      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
+      PLATFORM_SUPPORT_EXPIRY_CHECK: ${PLATFORM_SUPPORT_EXPIRY_CHECK:-PT1M}
+      # Audit log of the platform (T10b): entries older than this are deleted every day.
+      AUDIT_RETENTION: ${AUDIT_RETENTION:-P365D}
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    networks:
+      - rumi-net
+
   rumi-notification-service:
     build: { context: ../../rumi-notification-service, args: { PORT: 8085 } }
-    ports: ["8085:8085"]
+    expose: ["8085"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
+    environment:
+      <<: *java-memory
+      SERVER_PORT: 8085
+      NOTIFICATION_DB_URL: jdbc:postgresql://postgres:5432/notificationsdb
+      NOTIFICATION_DB_USERNAME: rumi
+      NOTIFICATION_DB_PASSWORD: rumi
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: rumi
+      RABBITMQ_PASSWORD: rumi
+      MESSAGING_ENABLED: "true"
+      # HIGH and CRITICAL alerts are emailed to the members of the building: smtp goes to Mailpit; ses uses Amazon
+      # SES with the default AWS credential chain (on EC2, the role of the instance). No credentials in this file.
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+      EMAIL_FROM: ${EMAIL_FROM:-Rumi <no-reply@rumi.local>}
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      SES_CONFIGURATION_SET: ${SES_CONFIGURATION_SET:-}
+      ALERT_APP_URL: ${ALERT_APP_URL:-http://localhost:4200/alerts}
+      ALERT_EMAIL_MIN_SEVERITY: ${ALERT_EMAIL_MIN_SEVERITY:-HIGH}
+      ALERT_DISPATCH_INTERVAL: ${ALERT_DISPATCH_INTERVAL:-PT1S}
+      ALERT_DISPATCH_BATCH_SIZE: ${ALERT_DISPATCH_BATCH_SIZE:-20}
+      # HIGH and CRITICAL alerts are pushed to every device (Firebase Cloud Messaging HTTP v1). With
+      # FIREBASE_CREDENTIALS_PATH in .env (the service account file on the host, outside any repository) the file is
+      # mounted read only and Notification uses FCM; without it PUSH_PROVIDER is empty and Notification uses the fake.
+      # Only the path inside the container reaches the service.
+      PUSH_PROVIDER: ${FIREBASE_CREDENTIALS_PATH:+fcm}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      FIREBASE_CREDENTIALS_PATH: /run/secrets/firebase-service-account.json
+      ALERT_PUSH_MIN_SEVERITY: ${ALERT_PUSH_MIN_SEVERITY:-HIGH}
+      # CRITICAL alerts also go by SMS to the members who gave a phone with consent. fake (the default) sends
+      # nothing; aws is AWS End User Messaging SMS, which needs the paid plan of AWS and takes the credentials from
+      # the default AWS chain (never in this file). Caps per alert and per hour keep a bug from emptying the balance.
+      SMS_PROVIDER: ${SMS_PROVIDER:-fake}
+      SMS_MAX_PRICE: ${SMS_MAX_PRICE:-}
+      ALERT_SMS_MIN_SEVERITY: ${ALERT_SMS_MIN_SEVERITY:-CRITICAL}
+      ALERT_SMS_MAX_PER_ALERT: ${ALERT_SMS_MAX_PER_ALERT:-50}
+      ALERT_SMS_MAX_PER_HOUR: ${ALERT_SMS_MAX_PER_HOUR:-200}
+    volumes:
+      # Without FIREBASE_CREDENTIALS_PATH an empty placeholder is mounted (never read: the provider is the fake).
+      - type: bind
+        source: ${FIREBASE_CREDENTIALS_PATH:-./firebase/not-configured.json}
+        target: /run/secrets/firebase-service-account.json
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    networks:
+      - rumi-net
+
   rumi-safety-service:
     build: { context: ../../rumi-safety-service, args: { PORT: 8086 } }
-    ports: ["8086:8086"]
+    expose: ["8086"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
+    environment:
+      <<: *java-memory
+      SERVER_PORT: 8086
+      SAFETY_DB_URL: jdbc:postgresql://postgres:5432/evacuationdb
+      SAFETY_DB_USERNAME: rumi
+      SAFETY_DB_PASSWORD: rumi
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - rumi-net
+
   rumi-billing-service:
     build: { context: ../../rumi-billing-service, args: { PORT: 8087 } }
-    ports: ["8087:8087"]
+    expose: ["8087"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
+    environment:
+      <<: *java-memory
+      SERVER_PORT: 8087
+      BILLING_DB_URL: jdbc:postgresql://postgres:5432/billingdb
+      BILLING_DB_USERNAME: rumi
+      BILLING_DB_PASSWORD: rumi
+      # Payments with Mercado Pago Checkout Pro: Billing never receives card data. fake (the default) charges nothing
+      # and sends the buyer straight back as approved; mercadopago needs MERCADOPAGO_ACCESS_TOKEN in .env (test
+      # credentials for the demo). The token is never written in this file.
+      PAYMENTS_PROVIDER: ${PAYMENTS_PROVIDER:-fake}
+      MERCADOPAGO_ACCESS_TOKEN: ${MERCADOPAGO_ACCESS_TOKEN:-}
+      MERCADOPAGO_CHECKOUT_URL: ${MERCADOPAGO_CHECKOUT_URL:-sandbox}
+      # Empty: Billing turns auto_return off unless FRONTEND_BASE_URL is a public HTTPS URL (Mercado Pago rejects
+      # localhost back URLs with auto_return). true or false forces it.
+      MERCADOPAGO_AUTO_RETURN: ${MERCADOPAGO_AUTO_RETURN:-}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:4200}
+      # Events of Billing (T10b): SubscriptionChanged and PaymentRecorded through the outbox to rumi.billing.events;
+      # BuildingRegistered of Building for the directory of buildings.
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: rumi
+      RABBITMQ_PASSWORD: rumi
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - rumi-net
+      
   rumi-maintenance-service:
     build: { context: ../../rumi-maintenance-service, args: { PORT: 8088 } }
-    ports: ["8088:8088"]
+    expose: ["8088"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
+    environment:
+      <<: *java-memory
+      SERVER_PORT: 8088
+      MAINTENANCE_DB_URL: jdbc:postgresql://postgres:5432/maintenancedb
+      MAINTENANCE_DB_USERNAME: rumi
+      MAINTENANCE_DB_PASSWORD: rumi
+      # Photos (F2): presigned URLs for the MinIO bucket, signed for the host the browser reaches. The MinIO user
+      # goes in the variables of the default AWS chain; in the cloud there are none (role of the instance).
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-s3}
+      STORAGE_S3_BUCKET: rumi-maintenance-photos
+      STORAGE_S3_PUBLIC_ENDPOINT: ${STORAGE_S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-rumi-minio}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-rumi-minio-local}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    networks:
+      - rumi-net
+
+volumes:
+  redis_data:
+  postgres_data:
+  timescaledb_data:
+  rabbitmq_data:
+  minio_data:
+
+networks:
+  rumi-net:
+    driver: bridge
