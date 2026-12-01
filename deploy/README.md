@@ -539,3 +539,29 @@ COMPOSE_PROJECT_NAME=rumi-t10c docker compose down -v
 ```
 
 T10c no cambia el esquema de ninguna base.
+
+## Contratos que pide el frontend: tanda F1
+
+De `rumi-frontend/docs/backend-gaps.md` (rama `feature/backend-integration`):
+
+| Endpoint | Servicio | Quién |
+|---|---|---|
+| `GET /api/v1/subscriptions?buildingId={id}` | Billing | Cualquier administrador del edificio (403 a un residente u otro edificio). La suscripción abierta y su historial, la más nueva primero: el frontend ya no la pierde al volver a iniciar sesión |
+| `GET /api/v1/checklists/responses?buildingId={id}&from&to&limit` | Safety | Solo el administrador del edificio. Los checklists post-sismo de los residentes, el más nuevo primero (máx. 200) |
+| `PUT /api/v1/evacuation-plans/{buildingId}` | Safety | Solo el administrador del edificio. Guarda una versión nueva del plan; `409` con `currentVersion` si la versión de la edición no es la vigente |
+| `GET /api/v1/seismic-events?from&to` | Seismic | Ahora también para residentes (el gateway lo bloqueaba) |
+
+El sign-in de IAM documenta en su OpenAPI el `403` de una cuenta suspendida, vencida o sin activar y los roles de
+plataforma.
+
+**Prueba de punta a punta.** `scripts/e2e-frontend-contracts.sh`:
+
+```bash
+cd rumi-backend/deploy
+FIREBASE_CREDENTIALS_PATH= FIREBASE_PROJECT_ID= PAYMENTS_PROVIDER=fake SMS_PROVIDER=fake IGP_PROVIDER=fake   COMPOSE_PROJECT_NAME=rumi-f1 docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-f1 bash scripts/e2e-frontend-contracts.sh
+COMPOSE_PROJECT_NAME=rumi-f1 docker compose down -v
+```
+
+**Volúmenes creados antes de F1:** aplica en `evacuationdb` el índice único de "Databases created before this change"
+del README de `rumi-safety-service`.
