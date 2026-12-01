@@ -27,6 +27,7 @@ microservicios no publican puertos: el gateway los alcanza por la red interna `r
 | PostgreSQL / TimescaleDB | `127.0.0.1:5432` / `127.0.0.1:5433` | 5432 |
 | RabbitMQ AMQP / management | `127.0.0.1:5672` / `127.0.0.1:15672` | 5672 / 15672 |
 | Mailpit UI y API / SMTP | `127.0.0.1:8025` / `127.0.0.1:1025` | 8025 / 1025 |
+| MinIO API / consola (fotos, F2) | `127.0.0.1:9000` / `127.0.0.1:9001` | 9000 / 9001 |
 | Redis (versiones de token, T10a) | no se publica | 6379 |
 
 Las credenciales locales para las bases de datos y RabbitMQ son `rumi` / `rumi`.
@@ -299,6 +300,48 @@ docker compose exec -T postgres psql -U rumi -d notificationsdb < migracion-noti
 
 Si no necesitas los datos, `docker compose down -v` recrea todo desde los `docs/schema.sql`.
 
+## Fotos de reportes y hallazgos (MinIO, F2)
+
+MinIO es el almacenamiento de archivos local, compatible con S3: `rumi-maintenance-service` usa el mismo adaptador
+contra Amazon S3 en la nube. El servicio nunca recibe la imagen: firma una URL y el navegador sube la foto directo
+al bucket privado `rumi-maintenance-photos`, que `minio-init` crea al levantar el stack (sin acceso anónimo).
+La imagen es `pgsty/silo`, el fork comunitario del servidor MinIO, porque MinIO Inc. retiró `minio/minio` y
+`minio/mc` de Docker Hub en septiembre de 2026. Tiene la misma API S3, las mismas variables `MINIO_*`, la consola y
+el cliente `mc`.
+
+1. El frontend llama a `POST /api/v1/uploads/presigned` con `{buildingId, purpose, contentType, sizeBytes}` y recibe
+   `uploadUrl` (vence en 5 minutos), `headers`, `photoUrl`, `readUrl`, `objectKey` y `expiresAt`.
+2. Sube el archivo con un `PUT uploadUrl` y el `Content-Type` indicado. La URL va firmada con el tipo y el tamaño
+   exactos, así que MinIO rechaza otro tipo u otro tamaño.
+3. Envía `photoUrl` en `POST /api/v1/damage-reports` o en `POST /api/v1/inspections/{id}/findings`. Las respuestas
+   devuelven la foto como una URL de lectura firmada por 15 minutos.
+
+| Variable | Por defecto | Para qué |
+|---|---|---|
+| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | `rumi-minio` / `rumi-minio-local` | Usuario de MinIO (consola y firma de las URLs). Cámbialos en `.env` si la máquina es compartida |
+| `STORAGE_PROVIDER` | `s3` | `s3` (MinIO) o `fake` (URLs que no llevan a ningún lado) |
+| `STORAGE_S3_PUBLIC_ENDPOINT` | `http://localhost:9000` | Host para el que se firman las URLs: debe ser el que usa el navegador |
+| `FRONTEND_BASE_URL` | `http://localhost:4200` | Único origen permitido por el CORS de MinIO |
+
+- La API de MinIO se publica solo en `127.0.0.1`, porque el navegador de esta máquina sube a `localhost:9000`.
+  La consola (<http://127.0.0.1:9001>) sirve para ver los objetos con el usuario de MinIO.
+- Las claves son `buildings/{buildingId}/damage-reports/...` o `.../inspection-findings/...`. Una foto de otro edificio
+  no se firma y un reporte que la use recibe `400`.
+- En la nube no hay MinIO: Maintenance firma contra un bucket S3 privado con el rol de la instancia, sin
+  `STORAGE_S3_PUBLIC_ENDPOINT` ni claves en variables de entorno.
+
+`scripts/e2e-photo-upload.sh` recorre el flujo a través del gateway: firma, sube un JPEG a MinIO, comprueba que el
+bucket es privado y que la URL de lectura sirve los mismos bytes, reporta el daño con la foto y revisa el tablero.
+También comprueba que MinIO rechaza otro tamaño u otro tipo, que la URL de subida dura 5 minutos y las reglas de
+edificio y de rol (`401`, `403` y `400`).
+
+```bash
+cd rumi-backend/deploy
+COMPOSE_PROJECT_NAME=rumi-prueba docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-prueba bash scripts/e2e-photo-upload.sh
+COMPOSE_PROJECT_NAME=rumi-prueba docker compose down -v
+```
+
 ## Alertas push (Firebase Cloud Messaging)
 
 Cada alerta nueva `HIGH` o `CRITICAL` se envía por push a **cada dispositivo** de cada miembro del edificio (T7),
@@ -564,3 +607,28 @@ FIREBASE_CREDENTIALS_PATH= FIREBASE_PROJECT_ID= PAYMENTS_PROVIDER=fake SMS_PROVI
 COMPOSE_PROJECT_NAME=rumi-t10e bash scripts/e2e-platform-messaging.sh
 COMPOSE_PROJECT_NAME=rumi-t10e docker compose down -v
 ```
+## Contratos que pide el frontend: tanda F1
+
+De `rumi-frontend/docs/backend-gaps.md` (rama `feature/backend-integration`):
+
+| Endpoint | Servicio | Quién |
+|---|---|---|
+| `GET /api/v1/subscriptions?buildingId={id}` | Billing | Cualquier administrador del edificio (403 a un residente u otro edificio). La suscripción abierta y su historial, la más nueva primero: el frontend ya no la pierde al volver a iniciar sesión |
+| `GET /api/v1/checklists/responses?buildingId={id}&from&to&limit` | Safety | Solo el administrador del edificio. Los checklists post-sismo de los residentes, el más nuevo primero (máx. 200) |
+| `PUT /api/v1/evacuation-plans/{buildingId}` | Safety | Solo el administrador del edificio. Guarda una versión nueva del plan; `409` con `currentVersion` si la versión de la edición no es la vigente |
+| `GET /api/v1/seismic-events?from&to` | Seismic | Ahora también para residentes (el gateway lo bloqueaba) |
+
+El sign-in de IAM documenta en su OpenAPI el `403` de una cuenta suspendida, vencida o sin activar y los roles de
+plataforma.
+
+**Prueba de punta a punta.** `scripts/e2e-frontend-contracts.sh`:
+
+```bash
+cd rumi-backend/deploy
+FIREBASE_CREDENTIALS_PATH= FIREBASE_PROJECT_ID= PAYMENTS_PROVIDER=fake SMS_PROVIDER=fake IGP_PROVIDER=fake   COMPOSE_PROJECT_NAME=rumi-f1 docker compose up --build -d
+COMPOSE_PROJECT_NAME=rumi-f1 bash scripts/e2e-frontend-contracts.sh
+COMPOSE_PROJECT_NAME=rumi-f1 docker compose down -v
+```
+
+**Volúmenes creados antes de F1:** aplica en `evacuationdb` el índice único de "Databases created before this change"
+del README de `rumi-safety-service`.
