@@ -101,6 +101,66 @@ Compose falla en vez de montar un directorio vacío.
 
 Los Dockerfile están en cada repositorio de servicio.
 
+## Datos de demostración (`scripts/seed-demo.sh`)
+
+Carga datos realistas **a través del API Gateway**, como lo haría un usuario: sin perfil `dev` y sin tocar las bases
+a mano. Es idempotente: lo que ya existe (un usuario que inicia sesión, un edificio con el mismo nombre, un sensor de
+la misma zona, una suscripción, alertas, checklists, inspecciones, reportes) se salta, así que puede correrse otra vez
+después de una corrida parcial.
+
+| Qué | Detalle |
+|---|---|
+| Plataforma | El `PLATFORM_ADMIN` del bootstrap y 1 cuenta `PLATFORM_SUPPORT` (60 días), activada con el enlace del correo (Mailpit) |
+| Edificios | "Torre Miraflores" (Av. José Larco, Miraflores) y "Residencial San Isidro" (Av. Javier Prado Oeste), cada uno con su administrador |
+| Sensores | 5 por edificio, zonas `FLOOR-1`..`FLOOR-5`, activos, con umbrales (aviso 0.05 g, crítico 0.10 g) |
+| Residentes | 4 por edificio (invitación + `resident-sign-up`), propietarios e inquilinos; uno con teléfono de alerta y consentimiento |
+| Suscripción | Con `PAYMENTS_PROVIDER=fake`, MONTHLY activa (pago Fake). Con `mercadopago`, queda **pendiente de pago**: se paga en vivo en la demo con la tarjeta de prueba de Mercado Pago y el titular `APRO` |
+| Lecturas y alertas | 15 lecturas `SensorReadingRecorded` por edificio (una de `FLOOR-3` sobre el umbral crítico) y dos alertas por edificio a partir de eventos de riesgo, como en las e2e de alertas: una `CRITICAL` abierta y una `HIGH` resuelta. Apuntan al último sismo real del IGP guardado por Seismic |
+| Safety | 2 checklists respondidos por residentes |
+| Maintenance | 1 inspección completada con 2 hallazgos (con foto) y 2 reportes de daño con foto, uno en revisión |
+
+Los sismos vienen del feed real del IGP: el script no crea ninguno. Las fotos son imágenes PNG generadas (una pared
+con una grieta dibujada) y se suben a MinIO con la URL prefirmada.
+
+**Límites (sin perfil `dev`):**
+- Las lecturas no aparecen en el dashboard de Monitoring: el registro de lecturas por API (`POST /api/v1/readings`)
+  solo existe en el perfil `dev`, y Monitoring no consume `SensorReadingRecorded` (lo consume Seismic, para la
+  correlación).
+- Por la misma razón, las alertas por umbral no se generan desde estas lecturas: la evaluación por umbral solo se
+  expone en el perfil `dev` de Notification. Las alertas del seed salen de los eventos de riesgo de Seismic.
+
+Al final imprime la tabla de credenciales. Todos los usuarios de demo usan la contraseña **pública** `rumi-demo-2026`
+(`DEMO_PASSWORD`); correos en `example.com`. La contraseña del `PLATFORM_ADMIN` solo se muestra si es la misma de
+demo; si no, la tabla dice `(PLATFORM_ADMIN_PASSWORD)`.
+
+**En local** (stack levantado con el bootstrap encendido):
+
+```bash
+cd rumi-backend/deploy
+PLATFORM_BOOTSTRAP_ENABLED=true docker compose up -d
+PLATFORM_ADMIN_EMAIL=<el de .env> PLATFORM_ADMIN_PASSWORD=<el de .env> bash scripts/seed-demo.sh
+```
+
+**En la EC2**: se corre en la misma instancia, porque usa la API de administración de RabbitMQ
+(`127.0.0.1:15672`), Mailpit (`127.0.0.1:8025`) y MinIO, que solo escuchan en `127.0.0.1`:
+
+```bash
+cd rumi-backend/deploy
+BASE_URL=https://api-44-218-72-244.sslip.io PAYMENTS_PROVIDER=mercadopago \
+  PLATFORM_ADMIN_EMAIL=... PLATFORM_ADMIN_PASSWORD=... bash scripts/seed-demo.sh
+```
+
+| Variable | Por defecto | Para qué |
+|---|---|---|
+| `BASE_URL` | `http://localhost:8080` | API Gateway |
+| `RABBITMQ_API` | `http://127.0.0.1:15672` | API de administración de RabbitMQ (usuario `rumi`), para publicar lecturas y eventos de riesgo |
+| `MAILPIT` | `http://127.0.0.1:8025` | Para leer el enlace de activación de la cuenta de soporte. Con `EMAIL_PROVIDER=ses` el correo sale de verdad y la cuenta queda pendiente: se activa a mano con el enlace |
+| `PAYMENTS_PROVIDER` | `fake` | El mismo valor que usa `rumi-billing-service` |
+| `PLATFORM_ADMIN_EMAIL`, `PLATFORM_ADMIN_PASSWORD` | vacío | El `PLATFORM_ADMIN` del bootstrap. Sin ellos se salta la parte de plataforma |
+| `DEMO_PASSWORD` | `rumi-demo-2026` | Contraseña pública de los usuarios de demo. Nunca un secreto real |
+
+El código de salida es el número de pasos que fallaron.
+
 ## Prueba de punta a punta
 
 `scripts/e2e-building-access.sh` recorre, contra el gateway (`http://localhost:8080`), el flujo de
