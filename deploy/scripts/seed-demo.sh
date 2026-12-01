@@ -2,7 +2,8 @@
 # Loads the demo data of Rumi through the API gateway, the same way a user would (no dev profile, no SQL):
 #   - the platform: the PLATFORM_ADMIN of the bootstrap and one PLATFORM_SUPPORT account (activated by its email);
 #   - two buildings in Lima, each with its administrator, 5 active sensors (FLOOR-1..FLOOR-5) with thresholds,
-#     4 residents (invitation + resident-sign-up), one of them with an alert phone and consent;
+#     4 residents (invitation + resident-sign-up); residente.miraflores@rumi.pe has an alert phone and consent;
+#   - one resident without a building (residente.nuevo@rumi.pe), to show joining with an invitation live;
 #   - a subscription per building: active with PAYMENTS_PROVIDER=fake, pending payment with mercadopago (it is paid
 #     live in the demo with the test card APRO);
 #   - sensor readings (SensorReadingRecorded) and two alerts per building: one CRITICAL left open, one HIGH resolved;
@@ -12,15 +13,18 @@
 # Idempotent: what already exists (a user that signs in, a building with the same name, a sensor of the same zone,
 # a subscription, alerts, checklists, inspections, reports) is skipped, so it can run again after a partial run.
 #
-# Usage (from rumi-backend/deploy, with the stack up):
-#   PLATFORM_ADMIN_EMAIL=... PLATFORM_ADMIN_PASSWORD=... bash scripts/seed-demo.sh
+# The accounts are the ones of the demo panel of the frontend: keep them in step with it.
+#
+# Usage (from rumi-backend/deploy, with the stack up and the bootstrap on with admin@rumi.pe / RumiDemo2026!):
+#   bash scripts/seed-demo.sh
 # Variables (all optional):
 #   BASE_URL                 gateway (default http://localhost:8080; in the cloud https://api-44-218-72-244.sslip.io)
 #   RABBITMQ_API             management API of RabbitMQ (default http://127.0.0.1:15672, user rumi)
 #   MAILPIT                  Mailpit API, to activate the support account (default http://127.0.0.1:8025)
 #   PAYMENTS_PROVIDER        fake (default) | mercadopago: must match the one of rumi-billing-service
-#   PLATFORM_ADMIN_EMAIL/PASSWORD  the bootstrap PLATFORM_ADMIN; without them the platform part is skipped
-#   DEMO_PASSWORD            public password of the demo users (default rumi-demo-2026). Never a real secret.
+#   PLATFORM_ADMIN_EMAIL     the bootstrap PLATFORM_ADMIN (default admin@rumi.pe); the script does not create it
+#   PLATFORM_ADMIN_PASSWORD  its password (default DEMO_PASSWORD)
+#   DEMO_PASSWORD            public password of the demo users (default RumiDemo2026!). Never a real secret.
 # Needs: curl and python (only to read JSON and draw the photos). Exit code = number of steps that failed.
 set -uo pipefail
 
@@ -28,10 +32,10 @@ BASE_URL="${BASE_URL:-http://localhost:8080}"
 RABBITMQ_API="${RABBITMQ_API:-http://127.0.0.1:15672}"
 MAILPIT="${MAILPIT:-http://127.0.0.1:8025}"
 PAYMENTS_PROVIDER="${PAYMENTS_PROVIDER:-fake}"
-DEMO_PASSWORD="${DEMO_PASSWORD:-rumi-demo-2026}"
-PLATFORM_ADMIN_EMAIL="${PLATFORM_ADMIN_EMAIL:-}"
-PLATFORM_ADMIN_PASSWORD="${PLATFORM_ADMIN_PASSWORD:-}"
-SUPPORT_EMAIL="soporte.demo@example.com"
+DEMO_PASSWORD="${DEMO_PASSWORD:-RumiDemo2026!}"
+PLATFORM_ADMIN_EMAIL="${PLATFORM_ADMIN_EMAIL:-admin@rumi.pe}"
+PLATFORM_ADMIN_PASSWORD="${PLATFORM_ADMIN_PASSWORD:-$DEMO_PASSWORD}"
+SUPPORT_EMAIL="soporte@rumi.pe"
 WORK="$(mktemp -d)"
 BODY="$WORK/body"
 trap 'rm -rf "$WORK"' EXIT
@@ -142,6 +146,11 @@ resident() {  # $1 admin token, $2 building, $3 email, $4 name, $5 occupancy -> 
       || fail "$3 could not accept the invitation"
   fi
   token_with_building "$token" "$2"
+}
+
+resident_of() {  # $1 admin token, $2 building, $3 "email|name|occupancy" -> prints the token of the resident
+  local email="${3%%|*}" rest="${3#*|}"
+  resident "$1" "$2" "$email" "${rest%%|*}" "${rest#*|}"
 }
 
 subscription() {  # $1 admin token, $2 building
@@ -285,8 +294,8 @@ maintenance() {  # $1 admin token, $2 building, $3 token of a resident, $4 token
 }
 
 seed_building() {  # $1 admin email, $2 admin name, $3 building name, $4 address, $5 floors, $6 year, $7 units,
-                   # $8 email prefix of the residents, $9 phone of the first resident; then 4 "name:occupancy"
-  local signed admin building_id names r1 r2 r3 r4
+                   # $8 alert phone of the first resident (empty for none); then 4 "email|name|occupancy"
+  local signed admin building_id residents r1 r2 r3 r4
   step "Building $3"
   signed="$(user /api/v1/authentication/sign-up "$1" "$2" "ADMINISTRATOR")"
   admin="${signed#* }"
@@ -304,15 +313,17 @@ seed_building() {  # $1 admin email, $2 admin name, $3 building name, $4 address
       info "no IGP report stored yet: the alerts carry a placeholder event id"
     fi
   fi
-  names=("${@:10}")
-  r1="$(resident "$admin" "$building_id" "$8.1@example.com" "${names[0]%%:*}" "${names[0]#*:}")"
-  r2="$(resident "$admin" "$building_id" "$8.2@example.com" "${names[1]%%:*}" "${names[1]#*:}")"
-  r3="$(resident "$admin" "$building_id" "$8.3@example.com" "${names[2]%%:*}" "${names[2]#*:}")"
-  r4="$(resident "$admin" "$building_id" "$8.4@example.com" "${names[3]%%:*}" "${names[3]#*:}")"
+  residents=("${@:9}")
+  r1="$(resident_of "$admin" "$building_id" "${residents[0]}")"
+  r2="$(resident_of "$admin" "$building_id" "${residents[1]}")"
+  r3="$(resident_of "$admin" "$building_id" "${residents[2]}")"
+  r4="$(resident_of "$admin" "$building_id" "${residents[3]}")"
   info "4 residents in the building"
-  [ "$(call PUT /api/v1/users/me/alert-phone "$r1" "{\"phone\":\"$9\",\"smsConsent\":true,\"consentVersion\":\"sms-emergencia-v1\"}" | cut -d' ' -f1)" = 200 ] \
-    || fail "the alert phone of the first resident"
-  info "alert phone with consent for ${names[0]%%:*}"
+  if [ -n "$8" ]; then
+    [ "$(call PUT /api/v1/users/me/alert-phone "$r1" "{\"phone\":\"$8\",\"smsConsent\":true,\"consentVersion\":\"sms-emergencia-v1\"}" | cut -d' ' -f1)" = 200 ] \
+      || fail "the alert phone of the first resident"
+    info "alert phone with consent for ${residents[0]%%|*}"
+  fi
   subscription "$admin" "$building_id"
   alerts "$admin" "$building_id" "$SEISMIC_EVENT"
   checklists "$admin" "$building_id" "$r2" "$r3"
@@ -327,58 +338,66 @@ step "Gateway $BASE_URL"
   || fail "the RabbitMQ management API does not answer at $RABBITMQ_API (readings and alerts will fail)"
 
 step "Platform of Rumi"
-if [ -z "$PLATFORM_ADMIN_EMAIL" ] || [ -z "$PLATFORM_ADMIN_PASSWORD" ]; then
-  info "PLATFORM_ADMIN_EMAIL/PASSWORD not set: the platform part is skipped"
+read -r _ PA_TOKEN <<<"$(sign_in "$PLATFORM_ADMIN_EMAIL" "$PLATFORM_ADMIN_PASSWORD")"
+if [ -z "${PA_TOKEN:-}" ]; then
+  fail "the PLATFORM_ADMIN cannot sign in (is PLATFORM_BOOTSTRAP_ENABLED=true with the same credentials?)"
 else
-  read -r _ PA_TOKEN <<<"$(sign_in "$PLATFORM_ADMIN_EMAIL" "$PLATFORM_ADMIN_PASSWORD")"
-  if [ -z "${PA_TOKEN:-}" ]; then
-    fail "the PLATFORM_ADMIN cannot sign in (is PLATFORM_BOOTSTRAP_ENABLED=true with the same credentials?)"
+  info "exists  PLATFORM_ADMIN $PLATFORM_ADMIN_EMAIL"
+  # The real password of the bootstrap is a secret of .env: it is shown only when it is the public demo one.
+  if [ "$PLATFORM_ADMIN_PASSWORD" = "$DEMO_PASSWORD" ]; then shown="$DEMO_PASSWORD"; else shown="(PLATFORM_ADMIN_PASSWORD)"; fi
+  printf '%s\n' "PLATFORM_ADMIN|Admin Rumi|$PLATFORM_ADMIN_EMAIL|$shown" >> "$CREDENTIALS"
+  if [ -n "$(sign_in "$SUPPORT_EMAIL" "$DEMO_PASSWORD")" ]; then
+    info "exists  PLATFORM_SUPPORT $SUPPORT_EMAIL"
   else
-    info "exists  PLATFORM_ADMIN $PLATFORM_ADMIN_EMAIL"
-    # The real password of the bootstrap is a secret of .env: it is shown only when it is the public demo one.
-    if [ "$PLATFORM_ADMIN_PASSWORD" = "$DEMO_PASSWORD" ]; then shown="$DEMO_PASSWORD"; else shown="(PLATFORM_ADMIN_PASSWORD)"; fi
-    printf '%s\n' "PLATFORM_ADMIN|Admin Rumi|$PLATFORM_ADMIN_EMAIL|$shown" >> "$CREDENTIALS"
-    if [ -n "$(sign_in "$SUPPORT_EMAIL" "$DEMO_PASSWORD")" ]; then
-      info "exists  PLATFORM_SUPPORT $SUPPORT_EMAIL"
+    support="$(body_of GET /api/v1/platform/support-accounts "$PA_TOKEN" "next((a['id'] for a in d if a['email'] == '$SUPPORT_EMAIL'), '')")"
+    reason="Cuenta de soporte para la demostración del curso (seed-demo.sh)"
+    if [ -z "$support" ]; then
+      expiry="$(python -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+      response="$(call POST /api/v1/platform/support-accounts "$PA_TOKEN" "{\"email\":\"$SUPPORT_EMAIL\",\"fullName\":\"Soporte Rumi Demo\",\"accessExpiresAt\":\"$expiry\",\"reason\":\"$reason\"}")"
+      [ "${response%% *}" = 201 ] || fail "POST /platform/support-accounts answered ${response%% *}"
     else
-      support="$(body_of GET /api/v1/platform/support-accounts "$PA_TOKEN" "next((a['id'] for a in d if a['email'] == '$SUPPORT_EMAIL'), '')")"
-      reason="Cuenta de soporte para la demostración del curso (seed-demo.sh)"
-      if [ -z "$support" ]; then
-        expiry="$(python -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
-        response="$(call POST /api/v1/platform/support-accounts "$PA_TOKEN" "{\"email\":\"$SUPPORT_EMAIL\",\"fullName\":\"Soporte Rumi Demo\",\"accessExpiresAt\":\"$expiry\",\"reason\":\"$reason\"}")"
-        [ "${response%% *}" = 201 ] || fail "POST /platform/support-accounts answered ${response%% *}"
-      else
-        call POST "/api/v1/platform/users/$support/activation" "$PA_TOKEN" "{\"reason\":\"$reason\"}" > /dev/null
-      fi
-      # The activation link arrives by email (Mailpit locally): the script sets the demo password with it.
-      link=""
-      for _ in $(seq 1 60); do
-        id="$(curl -s --get "$MAILPIT/api/v1/search" --data-urlencode "query=to:\"$SUPPORT_EMAIL\"" 2>/dev/null \
-              | json "d['messages'][0]['ID'] if d.get('messages') else ''" 2>/dev/null)"
-        [ -n "$id" ] && link="$(curl -s "$MAILPIT/api/v1/message/$id" | json "__import__('re').search(r'#token=([A-Za-z0-9_-]+)', d['Text']).group(1)")"
-        [ -n "$link" ] && break; sleep 0.5
-      done
-      if [ -n "$link" ] && [ "$(call POST /api/v1/authentication/reset-password '' "{\"token\":\"$link\",\"newPassword\":\"$DEMO_PASSWORD\"}" | cut -d' ' -f1)" = 204 ]; then
-        info "created PLATFORM_SUPPORT $SUPPORT_EMAIL (activated)"
-      else
-        fail "the support account could not be activated (no activation email in $MAILPIT)"
-      fi
+      call POST "/api/v1/platform/users/$support/activation" "$PA_TOKEN" "{\"reason\":\"$reason\"}" > /dev/null
     fi
-    printf '%s\n' "PLATFORM_SUPPORT|Soporte Rumi Demo|$SUPPORT_EMAIL|$DEMO_PASSWORD" >> "$CREDENTIALS"
+    # The activation link arrives by email (Mailpit locally): the script sets the demo password with it.
+    link=""
+    for _ in $(seq 1 60); do
+      id="$(curl -s --get "$MAILPIT/api/v1/search" --data-urlencode "query=to:\"$SUPPORT_EMAIL\"" 2>/dev/null \
+            | json "d['messages'][0]['ID'] if d.get('messages') else ''" 2>/dev/null)"
+      [ -n "$id" ] && link="$(curl -s "$MAILPIT/api/v1/message/$id" | json "__import__('re').search(r'#token=([A-Za-z0-9_-]+)', d['Text']).group(1)")"
+      [ -n "$link" ] && break; sleep 0.5
+    done
+    if [ -n "$link" ] && [ "$(call POST /api/v1/authentication/reset-password '' "{\"token\":\"$link\",\"newPassword\":\"$DEMO_PASSWORD\"}" | cut -d' ' -f1)" = 204 ]; then
+      info "created PLATFORM_SUPPORT $SUPPORT_EMAIL (activated)"
+    else
+      fail "the support account could not be activated (no activation email in $MAILPIT)"
+    fi
   fi
+  printf '%s\n' "PLATFORM_SUPPORT|Soporte Rumi Demo|$SUPPORT_EMAIL|$DEMO_PASSWORD" >> "$CREDENTIALS"
 fi
 
 # The alerts point to the latest earthquake reported by the IGP (real feed), read in the first building.
 SEISMIC_EVENT=""
 
-seed_building "admin.miraflores@example.com" "María Torres Quispe" "Torre Miraflores" \
-  "Av. José Larco 812, Miraflores, Lima" 15 2016 60 "residente.miraflores" "+51900000101" \
-  "Lucía Fernández Paredes:OWNER" "Diego Huamán Cárdenas:TENANT" "Carmen Rojas Vílchez:OWNER" \
-  "Luis Paredes Soto:TENANT"
-seed_building "admin.sanisidro@example.com" "Jorge Ramírez Salazar" "Residencial San Isidro" \
-  "Av. Javier Prado Oeste 1550, San Isidro, Lima" 12 2012 48 "residente.sanisidro" "+51900000201" \
-  "Ana Gutiérrez Flores:OWNER" "Pedro Vargas Medina:OWNER" "Rosa Mendoza Ccori:TENANT" \
-  "Martín Chávez Lazo:TENANT"
+seed_building "admin.miraflores@rumi.pe" "María Torres Quispe" "Torre Miraflores" \
+  "Av. José Larco 812, Miraflores, Lima" 15 2016 60 "+51900000101" \
+  "residente.miraflores@rumi.pe|Lucía Fernández Paredes|OWNER" \
+  "residente.miraflores.2@rumi.pe|Diego Huamán Cárdenas|TENANT" \
+  "residente.miraflores.3@rumi.pe|Carmen Rojas Vílchez|OWNER" \
+  "residente.miraflores.4@rumi.pe|Luis Paredes Soto|TENANT"
+seed_building "admin.sanisidro@rumi.pe" "Jorge Ramírez Salazar" "Residencial San Isidro" \
+  "Av. Javier Prado Oeste 1550, San Isidro, Lima" 12 2012 48 "" \
+  "residente.sanisidro.1@rumi.pe|Ana Gutiérrez Flores|OWNER" \
+  "residente.sanisidro.2@rumi.pe|Pedro Vargas Medina|OWNER" \
+  "residente.sanisidro.3@rumi.pe|Rosa Mendoza Ccori|TENANT" \
+  "residente.sanisidro.4@rumi.pe|Martín Chávez Lazo|TENANT"
+
+step "Resident without a building"
+# It signs up with no invitation; in the demo it joins a building live with an invitation of its administrator.
+signed="$(user /api/v1/authentication/resident-sign-up "residente.nuevo@rumi.pe" "Valeria Núñez Ortiz" "RESIDENT")"
+if [ -n "$signed" ]; then
+  [ "$(call POST /api/v1/users/me/token "${signed#* }" '{}' | cut -d' ' -f2- | json "len(d['buildingIds'])")" = 0 ] \
+    && info "residente.nuevo@rumi.pe has no building"
+fi
 
 step "Demo credentials (public demo data, not secrets)"
 # Python pads by characters (printf pads by bytes, and the names have accents).
