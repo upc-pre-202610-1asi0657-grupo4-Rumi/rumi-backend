@@ -3,6 +3,13 @@
 # Uso, desde rumi-backend/deploy: docker compose up --build
 # Solo el gateway (8080) se publica en la red; la infraestructura, solo en 127.0.0.1.
 # Puertos de los servicios para depurar: -f docker-compose.yml -f docker-compose.debug.yml
+# Memory of the Java services, so the whole stack fits in a 16 GB laptop (README, "Memoria de los servicios").
+# Without it each JVM sizes its heap from the memory of the Docker VM (25 % of it) and keeps garbage it does not need
+# to collect. MaxRAMPercentage makes the heap follow mem_limit; SerialGC has the least overhead for small heaps.
+# JAVA_MEMORY_OPTIONS / JAVA_MEM_LIMIT in .env change them for every service.
+x-java-memory: &java-memory
+  JAVA_TOOL_OPTIONS: ${JAVA_MEMORY_OPTIONS:--XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=160m}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -125,7 +132,9 @@ services:
     build: { context: ../../rumi-api-gateway, args: { PORT: 8080 } }
     # The only port published to the network: every request goes through the gateway.
     ports: ["8080:8080"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
     environment:
+      <<: *java-memory
       SERVER_PORT: 8080
       BUILDING_SERVICE_URL: http://rumi-building-service:8081
       MONITORING_SERVICE_URL: http://rumi-monitoring-service:8082
@@ -165,7 +174,9 @@ services:
   rumi-building-service:
     build: { context: ../../rumi-building-service, args: { PORT: 8081 } }
     expose: ["8081"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
     environment:
+      <<: *java-memory
       SERVER_PORT: 8081
       BUILDING_DB_URL: jdbc:postgresql://postgres:5432/buildingsdb
       BUILDING_DB_USERNAME: rumi
@@ -189,7 +200,9 @@ services:
   rumi-monitoring-service:
     build: { context: ../../rumi-monitoring-service, args: { PORT: 8082 } }
     expose: ["8082"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
     environment:
+      <<: *java-memory
       SERVER_PORT: 8082
       MONITORING_DB_URL: jdbc:postgresql://timescaledb:5432/sensorreadingsdb
       MONITORING_DB_USERNAME: rumi
@@ -211,7 +224,9 @@ services:
   rumi-seismic-service:
     build: { context: ../../rumi-seismic-service, args: { PORT: 8083 } }
     expose: ["8083"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
     environment:
+      <<: *java-memory
       SERVER_PORT: 8083
       SEISMIC_DB_URL: jdbc:postgresql://postgres:5432/seismiceventsdb
       SEISMIC_DB_USERNAME: rumi
@@ -241,7 +256,9 @@ services:
   rumi-iam-service:
     build: { context: ../../rumi-iam-service, args: { PORT: 8084 } }
     expose: ["8084"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
     environment:
+      <<: *java-memory
       SERVER_PORT: 8084
       IAM_DB_URL: jdbc:postgresql://postgres:5432/iamdb
       IAM_DB_USERNAME: rumi
@@ -287,7 +304,9 @@ services:
   rumi-notification-service:
     build: { context: ../../rumi-notification-service, args: { PORT: 8085 } }
     expose: ["8085"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
     environment:
+      <<: *java-memory
       SERVER_PORT: 8085
       NOTIFICATION_DB_URL: jdbc:postgresql://postgres:5432/notificationsdb
       NOTIFICATION_DB_USERNAME: rumi
@@ -346,7 +365,9 @@ services:
   rumi-safety-service:
     build: { context: ../../rumi-safety-service, args: { PORT: 8086 } }
     expose: ["8086"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
     environment:
+      <<: *java-memory
       SERVER_PORT: 8086
       SAFETY_DB_URL: jdbc:postgresql://postgres:5432/evacuationdb
       SAFETY_DB_USERNAME: rumi
@@ -360,7 +381,9 @@ services:
   rumi-billing-service:
     build: { context: ../../rumi-billing-service, args: { PORT: 8087 } }
     expose: ["8087"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
     environment:
+      <<: *java-memory
       SERVER_PORT: 8087
       BILLING_DB_URL: jdbc:postgresql://postgres:5432/billingdb
       BILLING_DB_USERNAME: rumi
@@ -392,7 +415,9 @@ services:
   rumi-maintenance-service:
     build: { context: ../../rumi-maintenance-service, args: { PORT: 8088 } }
     expose: ["8088"]
+    mem_limit: ${JAVA_MEM_LIMIT:-512m}
     environment:
+      <<: *java-memory
       SERVER_PORT: 8088
       MAINTENANCE_DB_URL: jdbc:postgresql://postgres:5432/maintenancedb
       MAINTENANCE_DB_USERNAME: rumi
