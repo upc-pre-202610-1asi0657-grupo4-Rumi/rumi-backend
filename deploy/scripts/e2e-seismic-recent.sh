@@ -2,7 +2,7 @@
 # End-to-end check through the API gateway of the earthquakes reported by the IGP (T8, US13):
 #   Seismic reads the IGP every IGP_POLL_INTERVAL and stores each report once (by IGP code)
 #   -> residents and administrators read GET /api/v1/seismic-events/recent and /latest from Seismic's database.
-# Also checks: the limit, that a resident cannot read the history of /seismic-events, that a second sync does not
+# Also checks: the limit, that residents also read the history of /seismic-events (F1), that a second sync does not
 # duplicate events, and (optionally) that the dashboards keep the stored events when the IGP is down (QA-05).
 #
 # Usage (from anywhere; deploy/.env must hold JWT_SECRET):
@@ -114,7 +114,7 @@ check "R: GET /seismic-events/latest" 200 "${response%% *}"
 check "latest = first recent event" "$(printf '%s' "$recent" | json "d['events'][0]['igpCode']")" \
       "$(printf '%s' "${response#* }" | json "d['igpCode']")"
 check "without token: 401" 401 "$(get /api/v1/seismic-events/recent | cut -d' ' -f1)"
-check "R cannot read the history of /seismic-events" 403 "$(get /api/v1/seismic-events "$TOKEN_R" | cut -d' ' -f1)"
+check "R reads the history of /seismic-events (F1)" 200 "$(get /api/v1/seismic-events "$TOKEN_R" | cut -d' ' -f1)"
 check "A reads the history of /seismic-events" 200 "$(get /api/v1/seismic-events "$TOKEN_A" | cut -d' ' -f1)"
 
 step "4. The next syncs do not duplicate the stored events"
